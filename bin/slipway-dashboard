@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# slipway-dashboard: start slipway-ui, the local slipway dashboard (http://127.0.0.1:4370 by default).
+#   slipway-dashboard [--port N] [--no-notify] [--new-link] [--dev]
+#   --new-link  replace the launch token (old links and cookies stop working)
+#   --dev       restart by itself as soon as any file in this repo changes (while slipway-ui is being built)
+#
+# Terminal-free (macOS): a launchd LaunchAgent keeps slipway-ui running from login on.
+#   slipway-dashboard service install [--dev|--stable] [--port N]   install and start (stable is the default)
+#   slipway-dashboard service status|restart|stop|uninstall
+#   slipway-dashboard open      start the service if needed, then open the unlocked link in the browser
+set -euo pipefail
+SELF=$(realpath "${BASH_SOURCE[0]}")
+DASH="$(dirname "$SELF")/../dashboard"
+
+LABEL=${SLIPWAY_SERVICE_LABEL:-io.github.ahmedebaid393.slipway-dashboard}
+PLIST_DIR=${SLIPWAY_LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}
+PLIST="$PLIST_DIR/$LABEL.plist"
+LOG="$HOME/.slipway/logs/dashboard.log"
+DOMAIN="gui/$(id -u)"
+
+die() { echo "slipway-dashboard: $*" >&2; exit 1; }
+need_macos() { [ "$(uname)" = Darwin ] || die "service and open need macOS (launchd). Run slipway-dashboard in a terminal instead."; }
+xml() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+loaded() { launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
+plist_port() { sed -n 's/.*<key>SLIPWAY_DASHBOARD_PORT<\/key><string>\([0-9]*\)<\/string>.*/\1/p' "$PLIST" 2>/dev/null | head -1; }
+port() { local p; p=$(plist_port); echo "${p:-${SLIPWAY_DASHBOARD_PORT:-4370}}"; }
+mode() { grep -q -- '<string>--dev</string>' "$PLIST" 2>/dev/null && echo dev || echo stable; }
+healthy() { curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$(port)/"; }
+wait_healthy() { local i; for i in $(seq 1 "${1:-60}"); do healthy && return 0; sleep 0.5; done; return 1; }
+
+write_plist() { # mode port
+  local m=$1 p=$2 dev_arg=""
+  [ "$m" = dev ] && dev_arg="    <string>--dev</string>"
+  mkdir -p "$PLIST_DIR" "$(dirname "$LOG")"
+  touch "$LOG"; chmod 600 "$LOG"
+  # launchd has no shell PATH: capture the one that finds node (nvm), gh, claude and agent.
+  cat > "$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$(printf %s "$SELF" | xml)</string>
+$dev_arg
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>$(printf %s "$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin" | xml)</string>
+    <key>SLIPWAY_DASHBOARD_PORT</key><string>$p</string>
+    <key>SLIPWAY_UI_SERVICE</key><string>1</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>$(printf %s "$LOG" | xml)</string>
+  <key>StandardErrorPath</key><string>$(printf %s "$LOG" | xml)</string>
+</dict>
+</plist>
+EOF
+  sed -i '' '/^$/d' "$PLIST"
+}
+
+service_cmd() {
+  need_macos
+  local sub=${1:-status}; shift || true
+  case "$sub" in
+    install)
+      local m=stable p=${SLIPWAY_DASHBOARD_PORT:-4370}
+      [ -f "$PLIST" ] && { m=$(mode); p=$(port); } # re-install keeps the current choice unless a flag overrides it
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --dev) m=dev ;; --stable) m=stable ;;
+          --port) p=${2:?--port needs a number}; shift ;;
+          *) die "service install: unknown option $1" ;;
+        esac; shift
+      done
+      write_plist "$m" "$p"
+      launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+      # bootout returns before the old service is gone (slipway-ui shuts down gracefully); bootstrapping too early fails with
+      # "Input/output error", so wait for it to unload, then retry once
+      for _ in $(seq 40); do loaded || break; sleep 0.5; done
+      launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null || { sleep 2; launchctl bootstrap "$DOMAIN" "$PLIST"; }
+      if wait_healthy; then echo "slipway-ui service installed ($m mode) on http://127.0.0.1:$p"; else echo "slipway-ui service installed ($m mode) but not answering yet; see $LOG"; fi
+      ;;
+    status)
+      if [ ! -f "$PLIST" ]; then echo "slipway-ui service: not installed (slipway-dashboard service install)"; return 0; fi
+      local st=stopped; loaded && st=loaded
+      local h=down; healthy && h=up
+      echo "slipway-ui service: $st, $(mode) mode, port $(port), http $h, log $LOG"
+      ;;
+    restart)
+      [ -f "$PLIST" ] || die "not installed (slipway-dashboard service install)"
+      loaded || launchctl bootstrap "$DOMAIN" "$PLIST"
+      launchctl kickstart -k "$DOMAIN/$LABEL"
+      wait_healthy && echo "slipway-ui restarted" || die "restarted but not answering; see $LOG"
+      ;;
+    stop)
+      launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+      echo "slipway-ui service stopped (service install or open starts it again)"
+      ;;
+    uninstall)
+      launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+      rm -f "$PLIST"
+      echo "slipway-ui service removed"
+      ;;
+    *) die "service: unknown command $sub (install|status|restart|stop|uninstall)" ;;
+  esac
+}
+
+open_cmd() {
+  need_macos
+  [ -f "$PLIST" ] || die "service not installed (slipway-dashboard service install)"
+  loaded || launchctl bootstrap "$DOMAIN" "$PLIST"
+  wait_healthy 60 || die "slipway-ui is not answering on port $(port); see $LOG"
+  local tf="$HOME/.slipway/.ui-token" i
+  for i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$tf" ] && break; sleep 0.5; done
+  [ -s "$tf" ] || die "no launch token yet ($tf)"
+  open "http://127.0.0.1:$(port)/?t=$(tr -d '[:space:]' < "$tf")"
+}
+
+case "${1:-}" in
+  service) shift; service_cmd "$@"; exit 0 ;;
+  open) open_cmd; exit 0 ;;
+esac
+
+# node:sqlite ... experimental in Node 24
+for a in "$@"; do [ "$a" = --dev ] && exec node --disable-warning=ExperimentalWarning "$DASH/dev.mjs" "$@"; done
+exec node --disable-warning=ExperimentalWarning "$DASH/server.mjs" "$@"

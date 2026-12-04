@@ -1,0 +1,37 @@
+{
+  "name": "slipway-ui",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "vue-tsc --noEmit -p tsconfig.json && vite build",
+    "build:watch": "vite build --watch",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.json",
+    "test": "node --test *.test.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.336",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
+    "node-pty": "1.1.0",
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "@phosphor-icons/vue": "2.2.1",
+    "@primeuix/themes": "2.0.3",
+    "@tailwindcss/vite": "4.3.5",
+    "@types/node": "22.19.3",
+    "@vitejs/plugin-vue": "6.1.1",
+    "pinia": "3.0.4",
+    "primevue": "4.5.5",
+    "tailwindcss": "4.3.5",
+    "tailwindcss-primeui": "0.6.1",
+    "typescript": "5.9.3",
+    "vite": "8.4.1",
+    "vue": "3.5.47",
+    "vue-router": "5.6.1",
+    "vue-tsc": "3.3.14"
+  }
+}

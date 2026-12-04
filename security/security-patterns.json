@@ -1,0 +1,26 @@
+{
+  "patterns": [
+    {
+      "rule_name": "sql_string_interpolation",
+      "regex": "(query|where|andWhere|orWhere|raw)\\(\\s*`[^`]*\\$\\{",
+      "paths": ["**/*.ts", "**/*.js", "**/*.mjs"],
+      "reminder": "Template-string interpolation inside SQL or a where() fragment: use bound parameters instead (possible SQL injection)."
+    },
+    {
+      "rule_name": "hardcoded_secret_prefix",
+      "substrings": ["sk-ant-", "ghp_", "github_pat_", "ATATT", "AKIA", "-----BEGIN"],
+      "reminder": "Looks like a hardcoded credential. Load it from env/config or the secret manager, and never commit it."
+    },
+    {
+      "rule_name": "vue_v_html",
+      "regex": "v-html\\s*=",
+      "paths": ["**/*.vue"],
+      "reminder": "v-html renders raw HTML: only with trusted, sanitized content, never API or user data."
+    },
+    {
+      "rule_name": "token_in_local_storage",
+      "regex": "localStorage\\.setItem\\([^)]*(token|jwt|auth)",
+      "reminder": "Don't keep auth tokens in localStorage."
+    }
+  ]
+}

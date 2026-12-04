@@ -1,0 +1,60 @@
+{
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "allowUnsandboxedCommands": false,
+    "autoAllowBashIfSandboxed": true,
+    "network": {
+      "allowedDomains": [
+        "*.githubusercontent.com",
+        "api.github.com",
+        "github.com",
+        "registry.npmjs.org",
+        "@CONFIGHOSTS@"
+      ]
+    },
+    "filesystem": {
+      "allowWrite": [
+        "@WORKTREES@",
+        "@REPOGITS@",
+        "@SLIPWAYDIR@",
+        "/tmp",
+        "~/.npm",
+        "~/.cache"
+      ],
+      "denyWrite": [
+        "@SLIPWAYDIR@/state.json",
+        "@SLIPWAYDIR@/log.md",
+        "@SLIPWAYDIR@/approvals.json",
+        "@SLIPWAYDIR@/override.json",
+        "@SLIPWAYDIR@/run.lock",
+        "@SLIPWAYDIR@/STOP",
+        "@SLIPWAYDIR@/sessions.json",
+        "@SLIPWAYDIR@/review"
+      ],
+      "denyRead": [
+        "~/.slipway/.ui-token"
+      ]
+    },
+    "excludedCommands": [
+      "gh *",
+      "git push *",
+      "git fetch *",
+      "git pull *",
+      "git ls-remote *"
+    ]
+  },
+  "permissions": {
+    "deny": [
+      "Read(~/.ssh/**)",
+      "Read(~/.aws/**)",
+      "Read(**/.env)",
+      "Read(**/.env.local)",
+      "Read(**/.env.*.local)",
+      "Read(**/.npmrc)"
+    ]
+  },
+  "enabledPlugins": {
+    "security-guidance@claude-plugins-official": true
+  }
+}
