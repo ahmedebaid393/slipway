@@ -14,7 +14,7 @@
   <img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white" />
   <img alt="FastAPI" src="https://img.shields.io/badge/backend-FastAPI-009688?logo=fastapi&logoColor=white" />
   <img alt="Vue 3" src="https://img.shields.io/badge/console-Vue%203%20%2B%20TS-42b883?logo=vuedotjs&logoColor=white" />
-  <img alt="Tests" src="https://img.shields.io/badge/pytest-790%20passing-0ea5e9" />
+  <img alt="Tests" src="https://img.shields.io/badge/pytest-838%20passing-0ea5e9" />
   <img alt="Platform" src="https://img.shields.io/badge/platform-macOS-111827?logo=apple&logoColor=white" />
   <img alt="License" src="https://img.shields.io/badge/license-MIT-64748b" />
 </p>
@@ -134,7 +134,7 @@ uv run pytest -q
 npm --prefix dashboard run typecheck && npm --prefix dashboard run build
 ```
 
-All **790 automated `pytest` tests** run fully offline against isolated temporary `HOME` directories—covering policy hook invariants, multi-provider runners (Ollama, Claude, Cursor, Codex, Gemini), FastAPI auth/CSRF/CSP/ETag, WebSocket telemetry, POSIX PTY lifecycle, versioned document gates, unified diff parsing, PydanticAI agents, and Typer CLI commands.
+All **838 automated `pytest` tests** run fully offline against isolated temporary `HOME` directories—covering policy hook invariants, adversarial red-team inputs, real macOS Seatbelt OS containment, real Git/worktree E2E flows, multi-provider runners (Ollama, Claude, Cursor, Codex, Gemini), FastAPI auth/CSRF/CSP/ETag, WebSocket telemetry, POSIX PTY lifecycle, versioned document gates, unified diff parsing, PydanticAI agents, and Typer CLI commands.
 
 ## Platform Support
 

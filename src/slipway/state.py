@@ -10,7 +10,6 @@ Provides 100% behavioral parity with skills/slipway/scripts/slipway-state.sh and
 from __future__ import annotations
 
 import copy
-import datetime
 import json
 import os
 import re
@@ -22,6 +21,38 @@ from typing import Any
 from slipway import SlipwayError
 from slipway.config import REPO_NAME_RE, slipway_dir
 from slipway.keys import is_valid_key
+from slipway.state_atomic import (
+    DEFAULT_LOCK_RETRIES,
+    LOCK_POLL_SECONDS,
+    LOCK_STALE_SECONDS,
+    _acquire_dir_lock,
+    _deep_merge,
+    _release_dir_lock,
+    update_json,
+    utc_now,
+)
+
+__all__ = [
+    "DEFAULT_LOCK_RETRIES",
+    "LOCK_POLL_SECONDS",
+    "LOCK_STALE_SECONDS",
+    "STAGES",
+    "VALID_TYPES",
+    "append_log",
+    "clear_result",
+    "get_nested",
+    "log_file",
+    "normalize_state",
+    "read_state",
+    "result_path",
+    "set_nested",
+    "state_file",
+    "ticket_dir",
+    "update_json",
+    "update_state",
+    "utc_now",
+    "validate_state",
+]
 
 STAGES: tuple[str, ...] = (
     "intake",
@@ -36,14 +67,6 @@ STAGES: tuple[str, ...] = (
 )
 VALID_TYPES: tuple[str, ...] = ("fix", "feature")
 _FEATURE_ALIASES = frozenset({"story", "task", "improvement", "epic"})
-LOCK_STALE_SECONDS = 30.0
-DEFAULT_LOCK_RETRIES = 50
-LOCK_POLL_SECONDS = 0.1
-
-
-def utc_now() -> str:
-    """Return current UTC timestamp in ISO-8601 format without fractional seconds."""
-    return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def ticket_dir(key: str) -> Path:
@@ -67,32 +90,6 @@ def read_state(key: str) -> dict[str, Any] | None:
         return data if isinstance(data, dict) else None
     except (OSError, ValueError, SlipwayError):
         return None
-
-
-def _acquire_dir_lock(lock_dir: Path, *, retries: int = DEFAULT_LOCK_RETRIES) -> None:
-    lock_dir.parent.mkdir(parents=True, exist_ok=True)
-    for attempt in range(retries + 1):
-        try:
-            os.mkdir(lock_dir)
-            return
-        except FileExistsError:
-            try:
-                mtime = lock_dir.stat().st_mtime
-                if time.time() - mtime > LOCK_STALE_SECONDS:
-                    os.rmdir(lock_dir)
-                    continue
-            except OSError:
-                continue
-            if attempt >= retries:
-                raise SlipwayError(f"lock timeout on {lock_dir.parent}", code=500)
-            time.sleep(LOCK_POLL_SECONDS)
-
-
-def _release_dir_lock(lock_dir: Path) -> None:
-    try:
-        os.rmdir(lock_dir)
-    except OSError:
-        pass
 
 
 def normalize_state(data: dict[str, Any], now: str | None = None) -> dict[str, Any]:
@@ -170,16 +167,6 @@ def append_log(key: str, stage: str, text: str, *, now: str | None = None) -> st
     return line
 
 
-def _deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
-    out = copy.deepcopy(base)
-    for k, v in patch.items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict):
-            out[k] = _deep_merge(out[k], v)
-        else:
-            out[k] = copy.deepcopy(v)
-    return out
-
-
 def update_state(
     key: str,
     updater: Callable[[dict[str, Any]], dict[str, Any]] | dict[str, Any],
@@ -227,35 +214,6 @@ def update_state(
             append_log(key, "state", f"stage→{new_stage}", now=now)
 
         return normalized
-    finally:
-        _release_dir_lock(lock_dir)
-
-
-def update_json(
-    file_path: str | Path,
-    fn: Callable[[Any], Any],
-    *,
-    retries: int = DEFAULT_LOCK_RETRIES,
-) -> Any:
-    """Locked atomic read-modify-write for any JSON file (sessions.json, slipway.json, etc.)."""
-    path = Path(file_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lock_dir = Path(f"{path}.lock")
-    _acquire_dir_lock(lock_dir, retries=retries)
-    try:
-        try:
-            cur = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            cur = None
-        nxt = fn(cur)
-        tmp = path.parent / f"{path.name}.{os.getpid()}.{time.time_ns()}.tmp"
-        try:
-            tmp.write_text(json.dumps(nxt, indent=2) + "\n", encoding="utf-8")
-            os.replace(tmp, path)
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            raise
-        return nxt
     finally:
         _release_dir_lock(lock_dir)
 

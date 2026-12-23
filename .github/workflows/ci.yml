@@ -25,7 +25,10 @@ jobs:
         run: uv sync --python 3.12 --frozen
 
       - name: Run Ruff lint
-        run: uv run ruff check src tests hooks
+        run: uv run ruff check src tests hooks scripts
+
+      - name: Enforce <=300 line limit on production source files
+        run: uv run python scripts/check_line_limits.py
 
       - name: Run pytest suite
         run: uv run pytest -q

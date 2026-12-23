@@ -9,58 +9,83 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
-import sys
-import tempfile
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
-
-from slipway.providers import (
-    DEFAULT_MODELS,
-    VALID_RUNTIMES,
-    resolve_default_runtime,
+from slipway.config_models import (
+    _TIER_ALIASES,
+    ANTHROPIC_MODEL_RE,
+    GH_REPO_RE,
+    JIRA_PROJECT_RE,
+    JIRA_SITE_RE,
+    REPO_NAME_RE,
+    TICKET_PARTS_RE,
+    RepoConfig,
+    SlipwayConfig,
+    TrackerConfig,
+    _as_dict,
+    _read_ticket_state_raw,
+    is_anthropic_model,
+    normalize_result_file,
+    resolve_effort,
+    resolve_model,
+    resolve_runtime,
+    resolve_tier,
 )
+from slipway.config_sandbox import (
+    render_sandbox_settings,
+    sandbox_template_path,
+    write_cursor_sandbox,
+    write_sandbox_settings,
+)
+from slipway.providers import DEFAULT_MODELS, VALID_RUNTIMES, resolve_default_runtime
 
-REPO_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
-JIRA_PROJECT_RE = re.compile(r"^[A-Z][A-Z0-9]{1,9}$")
-GH_REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
-JIRA_SITE_RE = re.compile(r"^[a-z0-9.-]+$", re.IGNORECASE)
-TICKET_PARTS_RE = re.compile(r"^([A-Z][A-Z0-9]{1,9})-(\d+)$")
-ANTHROPIC_MODEL_RE = re.compile(r"^((opus|sonnet|haiku)|claude-[A-Za-z0-9._-]+)(\[1m\])?$")
-
-_TIER_ALIASES: dict[str, str] = {
-    "reason": "reason",
-    "opus": "reason",
-    "code": "code",
-    "sonnet": "code",
-    "fast": "fast",
-    "haiku": "fast",
-}
-
-
-class RepoConfig(BaseModel):
-    name: str
-    path: str
-    profile: str | None = None
-
-
-class TrackerConfig(BaseModel):
-    type: str = "jira"
-    project: str = "PROJ"
-    site: str | None = None
-    repo: str | None = None
-
-
-class SlipwayConfig(BaseModel):
-    ghUser: str | None = None
-    repos: list[RepoConfig] = Field(default_factory=list)
-    worktrees: str
-    targets: list[str] = Field(default_factory=lambda: ["main"])
-    mergeTarget: str = "main"
-    requireApproval: bool = True
-    tracker: TrackerConfig = Field(default_factory=TrackerConfig)
+__all__ = [
+    "ANTHROPIC_MODEL_RE",
+    "DEFAULT_MODELS",
+    "GH_REPO_RE",
+    "JIRA_PROJECT_RE",
+    "JIRA_SITE_RE",
+    "REPO_NAME_RE",
+    "TICKET_PARTS_RE",
+    "VALID_RUNTIMES",
+    "_TIER_ALIASES",
+    "RepoConfig",
+    "SlipwayConfig",
+    "TrackerConfig",
+    "_as_dict",
+    "_extract_host",
+    "_parse_repos",
+    "_parse_tracker",
+    "_read_ticket_state_raw",
+    "config",
+    "config_hosts",
+    "config_path",
+    "expand_path",
+    "get_config",
+    "get_typed_config",
+    "home_dir",
+    "is_anthropic_model",
+    "is_repo",
+    "normalize_result_file",
+    "raw_config",
+    "render_sandbox_settings",
+    "repo_names",
+    "repo_of_worktree",
+    "repo_path",
+    "repo_profile",
+    "repo_root",
+    "resolve_default_runtime",
+    "resolve_effort",
+    "resolve_model",
+    "resolve_runtime",
+    "resolve_tier",
+    "sandbox_template_path",
+    "slipway_dir",
+    "ticket_url",
+    "write_cursor_sandbox",
+    "write_sandbox_settings",
+]
 
 
 def home_dir() -> Path:
@@ -86,7 +111,6 @@ def config_path() -> Path:
 
 def repo_root() -> Path:
     """Locate the Slipway repository root containing skills/ and settings/."""
-    # src/slipway/config.py -> repo root is 2 parents up from src/slipway
     candidate = Path(__file__).resolve().parent.parent.parent
     if (candidate / "skills" / "slipway" / "settings").is_dir() or (candidate / "settings").is_dir():
         return candidate
@@ -106,10 +130,6 @@ def expand_path(value: Any) -> str | None:
     if value.startswith("~/"):
         return str(Path(h) / value[2:])
     return value
-
-
-def _as_dict(value: Any) -> dict[str, Any]:
-    return value if isinstance(value, dict) else {}
 
 
 def raw_config() -> dict[str, Any]:
@@ -270,236 +290,3 @@ def config_hosts(raw: dict[str, Any] | None = None) -> list[str]:
         candidates.extend(extra)
     hosts = {h for h in (_extract_host(x) for x in candidates) if h}
     return sorted(hosts)
-
-
-def _read_ticket_state_raw(key: str) -> dict[str, Any]:
-    try:
-        data = json.loads((slipway_dir() / key / "state.json").read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def resolve_runtime(key: str | None = None) -> str:
-    """Resolve active runtime from env, ticket state, slipway.json, or auto-detected fallback.
-
-    Supports all providers in ``VALID_RUNTIMES`` (``ollama``, ``claude``, ``cursor``,
-    ``codex``, ``gemini``). When no runtime is explicitly configured, auto-detects the
-    first installed CLI provider (``claude`` -> ``cursor`` -> ``codex`` -> ``gemini``)
-    and falls back to ``ollama`` (free local model) when none are installed.
-    """
-    rt = os.environ.get("SLIPWAY_RUNTIME", "").strip().lower()
-    if not rt and key:
-        val = _read_ticket_state_raw(key).get("runtime")
-        rt = val.strip().lower() if isinstance(val, str) else ""
-    if not rt:
-        val = raw_config().get("runtime")
-        rt = val.strip().lower() if isinstance(val, str) else ""
-    if rt in VALID_RUNTIMES:
-        return rt
-    return resolve_default_runtime()
-
-
-def resolve_tier(spec: str) -> str | None:
-    """Normalize a tier name or legacy alias (opus->reason, sonnet->code, haiku->fast)."""
-    return _TIER_ALIASES.get(spec)
-
-
-def is_anthropic_model(model: str) -> bool:
-    return bool(ANTHROPIC_MODEL_RE.fullmatch(model))
-
-
-def resolve_model(spec: str, runtime: str = "claude", key: str | None = None) -> str:
-    """Resolve model identifier for a tier, alias, or explicit model id on a given runtime."""
-    tier = resolve_tier(spec)
-    if not tier:
-        if runtime == "claude" and not is_anthropic_model(spec):
-            print(
-                f"slipway-config: {spec} is not an Anthropic model; Claude uses sonnet[1m]",
-                file=sys.stderr,
-            )
-            return "sonnet[1m]"
-        return spec
-
-    env_var = f"SLIPWAY_MODEL_{tier.upper()}"
-    model = os.environ.get(env_var, "").strip()
-
-    if not model and key:
-        st_models = _as_dict(_as_dict(_read_ticket_state_raw(key).get("models")).get(runtime))
-        val = st_models.get(tier)
-        model = val if isinstance(val, str) else ""
-
-    if not model:
-        cfg_models = _as_dict(_as_dict(raw_config().get("models")).get(runtime))
-        val = cfg_models.get(tier)
-        model = val if isinstance(val, str) else ""
-
-    if model and runtime == "claude" and not is_anthropic_model(model):
-        print(
-            f"slipway-config: {model} is not an Anthropic model; Claude uses the default for {tier}",
-            file=sys.stderr,
-        )
-        model = ""
-
-    if not model:
-        rt_defaults = DEFAULT_MODELS.get(runtime, DEFAULT_MODELS["ollama"])
-        model = rt_defaults.get(tier, DEFAULT_MODELS["ollama"]["fast"])
-
-    return model
-
-
-def resolve_effort(spec: str) -> str | None:
-    """Return Claude --effort value for a tier ('medium' for reason/code, None for fast/other)."""
-    tier = resolve_tier(spec)
-    return "medium" if tier in ("reason", "code") else None
-
-
-def sandbox_template_path() -> Path:
-    """Return path to skills/slipway/settings/worktree-sandbox.json."""
-    return repo_root() / "skills" / "slipway" / "settings" / "worktree-sandbox.json"
-
-
-def render_sandbox_settings(
-    key: str = "_none", template_path: Path | None = None
-) -> dict[str, Any]:
-    """Render worktree-sandbox.json template with this machine's concrete paths and hosts."""
-    tpl_file = template_path or sandbox_template_path()
-    tpl = json.loads(tpl_file.read_text(encoding="utf-8"))
-
-    cfg = get_config()
-    wt_root = cfg["worktrees"]
-    ticket_dir = str(slipway_dir() / key)
-    repo_gits = [f"{r['path']}/.git" for r in cfg["repos"] if r.get("path")]
-    hosts = config_hosts()
-
-    def expand_paths(entries: list[str]) -> list[str]:
-        result: list[str] = []
-        for item in entries:
-            if item == "@REPOGITS@":
-                result.extend(repo_gits)
-            elif item.startswith("@WORKTREES@"):
-                result.append(wt_root + item[len("@WORKTREES@") :])
-            elif item.startswith("@SLIPWAYDIR@"):
-                result.append(ticket_dir + item[len("@SLIPWAYDIR@") :])
-            else:
-                result.append(item)
-        return result
-
-    sandbox = tpl.setdefault("sandbox", {})
-    fs_cfg = sandbox.setdefault("filesystem", {})
-    if isinstance(fs_cfg.get("allowWrite"), list):
-        fs_cfg["allowWrite"] = expand_paths(fs_cfg["allowWrite"])
-    if isinstance(fs_cfg.get("denyWrite"), list):
-        fs_cfg["denyWrite"] = expand_paths(fs_cfg["denyWrite"])
-
-    net_cfg = sandbox.setdefault("network", {})
-    if isinstance(net_cfg.get("allowedDomains"), list):
-        domains: list[str] = []
-        for item in net_cfg["allowedDomains"]:
-            if item == "@CONFIGHOSTS@":
-                domains.extend(hosts)
-            else:
-                domains.append(item)
-        net_cfg["allowedDomains"] = sorted(set(domains))
-
-    return tpl
-
-
-def write_sandbox_settings(key: str = "_none", template_path: Path | None = None) -> Path:
-    """Write rendered worktree sandbox settings to a temporary JSON file and return its path."""
-    rendered = render_sandbox_settings(key=key, template_path=template_path)
-    fd, tmp_path = tempfile.mkstemp(prefix="slipway-sandbox-", suffix=".json")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(rendered, f, indent=2)
-            f.write("\n")
-    except Exception:
-        Path(tmp_path).unlink(missing_ok=True)
-        raise
-    return Path(tmp_path)
-
-
-def write_cursor_sandbox(
-    worktree: str | Path, template_path: Path | None = None
-) -> tuple[Path, Path]:
-    """Write <worktree>/.cursor/sandbox.json and cli.json and add them to git info/exclude."""
-    wt = Path(worktree)
-    key = wt.name
-    rendered = render_sandbox_settings(key=key, template_path=template_path)
-    cfg = get_config()
-    wt_root = cfg["worktrees"]
-    home_str = str(home_dir())
-
-    cursor_dir = wt / ".cursor"
-    cursor_dir.mkdir(parents=True, exist_ok=True)
-
-    allow_write = rendered.get("sandbox", {}).get("filesystem", {}).get("allowWrite", [])
-    additional_rw = [
-        (home_str + p[1:] if p.startswith("~") else p)
-        for p in allow_write
-        if p != wt_root
-    ]
-    allowed_domains = rendered.get("sandbox", {}).get("network", {}).get("allowedDomains", [])
-
-    sandbox_doc = {
-        "type": "workspace_readwrite",
-        "additionalReadwritePaths": additional_rw,
-        "networkPolicy": {"default": "deny", "allow": allowed_domains},
-    }
-    sandbox_file = cursor_dir / "sandbox.json"
-    sandbox_file.write_text(json.dumps(sandbox_doc, indent=2) + "\n", encoding="utf-8")
-
-    ticket_dir = str(slipway_dir() / key)
-    cli_doc = {
-        "permissions": {
-            "allow": [f"Write({ticket_dir}/**)"],
-            "deny": [
-                "Shell(gh)",
-                "Shell(git:push*)",
-                "Shell(git:fetch*)",
-                "Shell(git:pull*)",
-                "Shell(git:ls-remote*)",
-            ],
-        }
-    }
-    cli_file = cursor_dir / "cli.json"
-    cli_file.write_text(json.dumps(cli_doc, indent=2) + "\n", encoding="utf-8")
-
-    res = subprocess.run(
-        ["git", "-C", str(wt), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        capture_output=True,
-        text=True,
-        check=True,
-        shell=False,
-    )
-    git_common = Path(res.stdout.strip())
-    exclude_file = git_common / "info" / "exclude"
-    exclude_file.parent.mkdir(parents=True, exist_ok=True)
-    existing_lines = (
-        exclude_file.read_text(encoding="utf-8").splitlines() if exclude_file.exists() else []
-    )
-    to_add = [entry for entry in ("/.cursor/sandbox.json", "/.cursor/cli.json") if entry not in existing_lines]
-    if to_add:
-        with exclude_file.open("a", encoding="utf-8") as f:
-            for entry in to_add:
-                f.write(entry + "\n")
-
-    return sandbox_file, cli_file
-
-
-def normalize_result_file(result_file: str | Path, runtime: str, model: str) -> None:
-    """Attach runtime/model and default nullable cost/turn fields to a headless result JSON."""
-    path = Path(result_file)
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return
-    if not isinstance(data, dict):
-        return
-    data["runtime"] = runtime
-    data["model"] = model
-    data.setdefault("num_turns", None)
-    data.setdefault("total_cost_usd", None)
-    tmp = path.with_suffix(f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
