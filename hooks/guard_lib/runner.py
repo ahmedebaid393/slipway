@@ -1,6 +1,7 @@
 """Main dispatch and Bash rule orchestration for slipway-guard."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -30,6 +31,41 @@ from .rules_policy import check_lock, check_sandbox, stopped_ticket
 from .shell_parse import segments
 
 
+def _is_ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def _normalize_host(authority: str) -> str:
+    """Extract lowercase hostname without userinfo, port, IPv6 brackets, or trailing dot."""
+    host = authority.rsplit("@", 1)[-1].strip()
+    if host.startswith("[") and "]" in host:
+        host = host[1 : host.index("]")]
+    else:
+        host = host.split(":", 1)[0]
+    return host.lower().rstrip(".")
+
+
+def is_allowed_host(authority: str, allowed_hosts: tuple[str, ...] = ALLOWED_HOSTS) -> bool:
+    """Strict hostname allowlist check: exact match for localhost/IPs, dot-boundary for domains."""
+    host = _normalize_host(authority)
+    if not host:
+        return False
+    # Reject bare userinfo tricks like https://user@evil.com? (already stripped above)
+    for raw_allowed in allowed_hosts:
+        allowed = raw_allowed.lower().rstrip(".")
+        if not allowed:
+            continue
+        if host == allowed:
+            return True
+        if allowed != "localhost" and not _is_ip_literal(allowed) and host.endswith("." + allowed):
+            return True
+    return False
+
+
 def check_bash(cmd: str, cwd: str, slipway: bool) -> None:
     if re.search(r"security\s+find-(generic|internet)-password[^|;&]*\s-w", cmd):
         decide("deny", "reading Keychain secrets is reserved for the apiKeyHelper")
@@ -41,9 +77,12 @@ def check_bash(cmd: str, cwd: str, slipway: bool) -> None:
     check_lock(cmd, cwd)
     if re.search(r"(^|[\s/])rm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r)\s+(/|~|\$HOME|\.\.)(\s|/?$)", cmd):
         decide("deny", "rm -rf on / ~ $HOME or ..")
-    for url_host in re.findall(r"(?:curl|wget)\b[^|;&]*?https?://([^/\s:'\"]+)", cmd):
-        if not url_host.endswith(ALLOWED_HOSTS):
-            escalate(slipway, f"network call to non-allowlisted host {url_host}")
+    for seg in re.split(r"[|;&\n]+", cmd):
+        if not re.search(r"\b(?:curl|wget)\b", seg):
+            continue
+        for url_auth in re.findall(r"https?://([^/\s?#\'\"\\]+)", seg):
+            if not is_allowed_host(url_auth):
+                escalate(slipway, f"network call to non-allowlisted host {_normalize_host(url_auth) or url_auth}")
     secret_read = (
         r"\b(?:cat|less|head|tail|more|cp|base64|grep|sed|awk|source)\b[^|;&]*?"
         r"((?:\S*/)?\.(?:env|npmrc)(?:\.[\w.-]+)?|~/\.(?:aws|ssh)/\S*)(?=[\s'\"]|$)"

@@ -132,6 +132,10 @@ def build_seatbelt_profile(
         for variant in _path_variants(home / rel_file):
             lines.append(f'(deny file-read* (literal "{_sbpl_escape(variant)}"))')
 
+    # Block reading local .env secrets (.env, .env.local, .env.*.local) anywhere on disk,
+    # matching worktree-sandbox.json while leaving committed templates like .env.dist readable.
+    lines.append(r'(deny file-read* (regex #"/\.env(\.local|\.[^/]*\.local)?$"))')
+
     # Global STOP switch cannot be removed or modified by any sandboxed process.
     for variant in _path_variants(slipway_dir() / "STOP"):
         lines.append(f'(deny file-write* (literal "{_sbpl_escape(variant)}"))')

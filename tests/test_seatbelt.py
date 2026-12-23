@@ -135,3 +135,30 @@ def test_seatbelt_wrap_command_fails_closed_when_missing(tmp_path: Path) -> None
         sandbox_exec.wrap_command(["/bin/echo", "hi"], tmp_path / "missing.sb")
     with pytest.raises(sandbox_exec.SandboxUnavailableError):
         sandbox_exec.wrap_command([], prof)
+
+
+@pytest.mark.parametrize("secret_name", [".env", ".env.local", ".env.production.local"])
+def test_seatbelt_blocks_reading_dotenv_secrets_but_allows_dist(
+    tmp_path: Path, secret_name: str
+) -> None:
+    wt = tmp_path / "worktree"
+    tdir = tmp_path / "ticket"
+    wt.mkdir()
+    tdir.mkdir()
+    secret = wt / secret_name
+    secret.write_text("API_KEY=TOP_SECRET\n", encoding="utf-8")
+    dist = wt / ".env.dist"
+    dist.write_text("API_KEY=placeholder\n", encoding="utf-8")
+
+    profile = sandbox_exec.build_seatbelt_profile(worktree=wt, ticket_dir=tdir)
+    prof_file = sandbox_exec.write_temp_profile(profile)
+    try:
+        r_secret = _run_sandboxed(prof_file, f"cat {secret}", wt)
+        assert r_secret.returncode != 0
+        assert "TOP_SECRET" not in r_secret.stdout
+
+        r_dist = _run_sandboxed(prof_file, f"cat {dist}", wt)
+        assert r_dist.returncode == 0
+        assert "placeholder" in r_dist.stdout
+    finally:
+        prof_file.unlink(missing_ok=True)
