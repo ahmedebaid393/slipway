@@ -20,12 +20,12 @@ from .config import (
     LOCK_GUARDED,
     LOCK_KEY_CMDS,
     LOCK_STALE_S,
-    SANDBOX_ALLOWED_WRITE,
     SANDBOX_FORBIDDEN_CMDS,
     SANDBOX_KEY,
     SYSTEM_PATH,
     WT_ROOT,
     _k,
+    is_sandbox_allowed_write,
     slipway_dir,
 )
 from .output import decide
@@ -99,7 +99,7 @@ def check_sandbox(tool: str, tin: dict[str, Any], cwd: str, session: str = "") -
         decide("deny", "sandbox ticket: no Jira or other MCP calls")
     if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         path = os.path.abspath(os.path.join(cwd, os.path.expanduser(tin.get("file_path") or tin.get("notebook_path") or "")))
-        if not SANDBOX_ALLOWED_WRITE.match(path):
+        if not is_sandbox_allowed_write(path):
             decide("deny", f"sandbox ticket: writes only inside ~/.slipway/SBX-<n>/ or /tmp, not {path}")
     if tool != "Bash":
         return
@@ -140,7 +140,7 @@ def sandbox_shell_writes(cmd: str, cwd: str) -> None:
     targets are redirects, tee and the operands of file commands (echo/printf text is not a target). A script
     (python -, node -e, a heredoc, ...) may run only from an allowed folder and may not name a path outside it."""
     def allowed(x: str) -> bool:
-        return bool(SANDBOX_ALLOWED_WRITE.match(x))
+        return is_sandbox_allowed_write(x)
 
     def deny(why: str) -> None:
         decide("deny", f"sandbox ticket: {why}")

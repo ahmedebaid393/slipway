@@ -133,7 +133,18 @@ SLIPWAY_UI_WRITE_API = re.compile(
 # redirects that write nothing anyone cares about (stderr into stdout, output thrown away)
 HARMLESS_REDIRECT = re.compile(r"\d*>&\d+|&>\s*/dev/null|\d*>>?\s*/dev/null")
 SANDBOX_KEY = re.compile(r"\bSBX-\d+\b")
+SANDBOX_SBX_DIR = re.compile(r"^" + re.escape(HOME) + r"/\.slipway/SBX-\d+(/|$)")
+SANDBOX_TMP_DIR = re.compile(r"^(/tmp/|/private/tmp/)")
 SANDBOX_ALLOWED_WRITE = re.compile(r"^(" + re.escape(HOME) + r"/\.slipway/SBX-\d+(/|$)|/tmp/|/private/tmp/)")
+
+
+def is_sandbox_allowed_write(path: str) -> bool:
+    """True only for ~/.slipway/SBX-<n>/ or /tmp/ outside HOME (handles temp HOME under /tmp on Linux)."""
+    if SANDBOX_SBX_DIR.match(path):
+        return True
+    if path == HOME or path.startswith(HOME + "/"):
+        return False
+    return bool(SANDBOX_TMP_DIR.match(path))
 GIT_READ = {"status", "log", "diff", "show", "rev-parse", "ls-files", "grep", "blame", "branch --show-current",
             "describe", "cat-file", "rev-list", "merge-base", "ls-tree", "shortlog"}
 # state.json and log.md of a ticket are written only through `slipway state` (or legacy slipway-state.sh): atomic, checked;
