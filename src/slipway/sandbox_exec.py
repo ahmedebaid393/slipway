@@ -4,9 +4,15 @@ Provides real OS-level filesystem and network isolation for execution paths that
 do not have their own built-in Seatbelt wrapper (Ollama's ``run_shell`` tool, plus
 OpenAI Codex and Google Gemini headless subprocess runs).
 
-Security invariant: if ``sandbox-exec`` is unavailable or profile generation fails,
-``SandboxUnavailableError`` is raised — execution never silently falls back to
-running unsandboxed.
+Network modes:
+- **Disabled** (default: ``allow_network=False, proxy_port=None``): denies all
+  outbound and inbound network access (TCP/UDP/DNS/IPv4/IPv6/raw sockets).
+- **Proxy-restricted** (``proxy_port=<int>``): denies all network access EXCEPT
+  TCP connections to the parent process's local allowlist proxy on
+  ``127.0.0.1:<proxy_port>``. Sandboxed processes cannot bypass DNS, redirect,
+  or IP checks via Python sockets, Node, or raw sockets.
+- **Unrestricted** (``allow_network=True`` and ``proxy_port=None``): explicit
+  opt-in only; adds no Seatbelt network restrictions.
 """
 
 from __future__ import annotations
@@ -32,6 +38,13 @@ HUMAN_ONLY_TICKET_FILES: tuple[str, ...] = (
     "STOP",
     "sessions.json",
     "review",
+)
+
+APPROVED_ENV_TEMPLATES: tuple[str, ...] = (
+    ".env.example",
+    ".env.sample",
+    ".env.dist",
+    ".env.template",
 )
 
 _SECRET_SUBPATHS: tuple[str, ...] = (".ssh", ".aws")
@@ -72,6 +85,30 @@ def resolve_sandbox_exec(bin_path: str = SANDBOX_EXEC_PATH) -> str:
     raise SandboxUnavailableError(f"sandbox-exec not found or not executable: {bin_path}")
 
 
+def _append_secret_rules(lines: list[str], home: Path) -> None:
+    """Append kernel-enforced secret read denials (symlinks resolve to target in Seatbelt)."""
+    ui_token = slipway_dir() / ".ui-token"
+    for variant in _path_variants(ui_token):
+        lines.append(f'(deny file-read* (literal "{_sbpl_escape(variant)}"))')
+
+    for rel_dir in _SECRET_SUBPATHS:
+        for variant in _path_variants(home / rel_dir):
+            lines.append(f'(deny file-read* (subpath "{_sbpl_escape(variant)}"))')
+
+    for rel_file in _SECRET_FILES:
+        for variant in _path_variants(home / rel_file):
+            lines.append(f'(deny file-read* (literal "{_sbpl_escape(variant)}"))')
+
+    # Deny reading ALL .env, .env.* variants (.env.production, .env.development,
+    # .env.staging, .env.test, .env.local, nested dirs, symlinks) and .envrc.
+    # Last matching rule wins in SBPL: re-allow only explicitly approved templates.
+    lines.append(r'(deny file-read* (regex #"/\.[Ee][Nn][Vv]([Rr][Cc]|\.[^/]*)?$"))')
+    lines.append(
+        r'(allow file-read* (regex #"/\.[Ee][Nn][Vv]\.'
+        r'([Ee][Xx][Aa][Mm][Pp][Ll][Ee]|[Ss][Aa][Mm][Pp][Ll][Ee]|[Dd][Ii][Ss][Tt]|[Tt][Ee][Mm][Pp][Ll][Aa][Tt][Ee])$"))'
+    )
+
+
 def build_seatbelt_profile(
     *,
     worktree: str | Path,
@@ -80,6 +117,7 @@ def build_seatbelt_profile(
     extra_write_paths: Iterable[str | Path] = (),
     allow_network: bool = False,
     allow_loopback: bool = False,
+    proxy_port: int | None = None,
 ) -> str:
     """Build a macOS SBPL profile restricting filesystem writes, secret reads, and network."""
     lines: list[str] = [
@@ -118,30 +156,21 @@ def build_seatbelt_profile(
                 else:
                     lines.append(f'(deny file-write* (literal "{esc}"))')
 
-    # Protect secrets from read access.
-    home = home_dir()
-    ui_token = slipway_dir() / ".ui-token"
-    for variant in _path_variants(ui_token):
-        lines.append(f'(deny file-read* (literal "{_sbpl_escape(variant)}"))')
-
-    for rel_dir in _SECRET_SUBPATHS:
-        for variant in _path_variants(home / rel_dir):
-            lines.append(f'(deny file-read* (subpath "{_sbpl_escape(variant)}"))')
-
-    for rel_file in _SECRET_FILES:
-        for variant in _path_variants(home / rel_file):
-            lines.append(f'(deny file-read* (literal "{_sbpl_escape(variant)}"))')
-
-    # Block reading local .env secrets (.env, .env.local, .env.*.local) anywhere on disk,
-    # matching worktree-sandbox.json while leaving committed templates like .env.dist readable.
-    lines.append(r'(deny file-read* (regex #"/\.env(\.local|\.[^/]*\.local)?$"))')
+    _append_secret_rules(lines, home_dir())
 
     # Global STOP switch cannot be removed or modified by any sandboxed process.
     for variant in _path_variants(slipway_dir() / "STOP"):
         lines.append(f'(deny file-write* (literal "{_sbpl_escape(variant)}"))')
 
-    if not allow_network:
-        lines.append("(deny network-outbound)")
+    if proxy_port is not None:
+        port = int(proxy_port)
+        if not (1 <= port <= 65535):
+            raise SandboxUnavailableError(f"Invalid egress proxy port: {proxy_port}")
+        lines.append("; Proxy-restricted egress: block all direct network (TCP/UDP/DNS/IPv4/IPv6/raw).")
+        lines.append("(deny network*)")
+        lines.append(f'(allow network-outbound (remote ip "localhost:{port}"))')
+    elif not allow_network:
+        lines.append("(deny network*)")
         if allow_loopback:
             lines.append('(allow network-outbound (remote ip "localhost:*"))')
 

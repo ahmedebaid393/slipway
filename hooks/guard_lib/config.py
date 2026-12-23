@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 from typing import Any
 
 HOME = os.path.expanduser("~")
@@ -71,28 +70,31 @@ ALLOWED_HOSTS = tuple(h for h in (
 ) if h)
 
 SECRET_PATHS = (
-    re.compile(r"(^|/)\.env(\.[^/]*)?$"), re.compile(r"(^|/)\.npmrc$"),
+    re.compile(r"(^|/)\.env(\.[^/]*)?$", re.IGNORECASE),
+    re.compile(r"(^|/)\.envrc$", re.IGNORECASE),
+    re.compile(r"(^|/)\.npmrc$"),
     re.compile(r"^" + re.escape(HOME) + r"/\.(aws|ssh)/"),
 )
-TRACKED_ENV = re.compile(r"(^|/)\.env(\.[^/]*)?$")  # .env* committed to a repo (e.g. .env.dist) are templates, not secrets
+# Explicitly approved placeholder-only templates; git tracking alone NEVER implies safety.
+APPROVED_ENV_TEMPLATES = frozenset({
+    ".env.example",
+    ".env.sample",
+    ".env.dist",
+    ".env.template",
+})
+
+
+def is_approved_env_template(path: str) -> bool:
+    """True only for explicitly approved placeholder template filenames (never inferred from git)."""
+    if not path:
+        return False
+    name = os.path.basename(path.strip().rstrip("/")).lower()
+    return name in APPROVED_ENV_TEMPLATES
 
 
 def is_tracked_env(path: str, cwd: str | None = None) -> bool:
-    """True for a .env* file git tracks and does not ignore: committed, so not a secret."""
-    if not TRACKED_ENV.search(path):
-        return False
-    full = os.path.abspath(os.path.join(cwd or os.getcwd(), os.path.expanduser(path)))
-    d, name = os.path.split(full)
-    if not os.path.isdir(d):
-        return False
-    try:
-        tracked = subprocess.run(["git", "-C", d, "ls-files", "--error-unmatch", "--", name],
-                                 capture_output=True, timeout=5, check=False).returncode == 0
-        ignored = subprocess.run(["git", "-C", d, "check-ignore", "-q", "--", name],
-                                 capture_output=True, timeout=5, check=False).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return tracked and not ignored
+    """Backward-compatible alias: returns True only for explicitly approved .env templates."""
+    return is_approved_env_template(path)
 
 
 def slipway_dir() -> str:

@@ -14,6 +14,7 @@ from typing import Any
 
 from slipway import SlipwayError
 from slipway.config import get_config, slipway_dir
+from slipway.egress_proxy import PROVIDER_ALLOWED_HOSTS, EgressAllowlistProxy
 from slipway.runners import codex as codex_runner
 from slipway.runners import gemini as gemini_runner
 from slipway.runners import ollama as ollama_runner
@@ -55,49 +56,29 @@ def _run_async_provider_headless(
 
     async def _drive() -> dict[str, Any]:
         sb_profile: Path | None = None
+        proxy: EgressAllowlistProxy | None = None
         try:
             if runtime == "ollama":
                 stream = ollama_runner.run_ollama(
-                    key=key,
-                    prompt=prompt,
-                    model=model,
-                    cwd=cwd,
-                    env=env,
+                    key=key, prompt=prompt, model=model, cwd=cwd, env=env,
                     timeout_seconds=float(timeout_seconds),
                 )
             else:
-                ticket_dir = slipway_dir() / key
+                proxy = EgressAllowlistProxy(PROVIDER_ALLOWED_HOSTS.get(runtime, ()))
+                proxy.start()
                 sb_text = build_seatbelt_profile(
-                    worktree=cwd,
-                    ticket_dir=ticket_dir,
-                    allow_network=True,
+                    worktree=cwd, ticket_dir=slipway_dir() / key, proxy_port=proxy.port
                 )
                 sb_profile = write_temp_profile(sb_text)
-                if runtime == "codex":
-                    stream = codex_runner.run_codex(
-                        key=key,
-                        prompt=prompt,
-                        model=model,
-                        cwd=cwd,
-                        env=env,
-                        timeout_seconds=float(timeout_seconds),
-                        seatbelt_profile=sb_profile,
-                    )
-                else:
-                    stream = gemini_runner.run_gemini(
-                        key=key,
-                        prompt=prompt,
-                        model=model,
-                        cwd=cwd,
-                        env=env,
-                        timeout_seconds=float(timeout_seconds),
-                        seatbelt_profile=sb_profile,
-                    )
+                fn = codex_runner.run_codex if runtime == "codex" else gemini_runner.run_gemini
+                stream = fn(
+                    key=key, prompt=prompt, model=model, cwd=cwd,
+                    env={**env, **proxy.proxy_env()}, timeout_seconds=float(timeout_seconds),
+                    seatbelt_profile=sb_profile,
+                )
 
             last_result: dict[str, Any] = {
-                "type": "result",
-                "subtype": "error",
-                "is_error": True,
+                "type": "result", "subtype": "error", "is_error": True,
                 "result": f"{runtime} runner ended without a result",
                 "total_cost_usd": 0.0 if runtime == "ollama" else None,
             }
@@ -107,15 +88,15 @@ def _run_async_provider_headless(
             return last_result
         except SandboxUnavailableError as exc:
             return {
-                "type": "result",
-                "subtype": "error",
-                "is_error": True,
+                "type": "result", "subtype": "error", "is_error": True,
                 "result": f"sandbox unavailable (fail-closed): {exc}",
                 "total_cost_usd": 0.0 if runtime == "ollama" else None,
             }
         finally:
             if sb_profile is not None:
                 sb_profile.unlink(missing_ok=True)
+            if proxy is not None:
+                proxy.stop()
 
     result = asyncio.run(_drive())
     out_path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

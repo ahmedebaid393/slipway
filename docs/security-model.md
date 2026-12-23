@@ -44,15 +44,20 @@ Slipway treats all external text processed by agents as **potentially adversaria
 |---|---|---|---|
 | **Claude Code** (`claude`) | `worktree-sandbox.json` (Seatbelt, `failIfUnavailable: true`) | Active (`PreToolUse`, `~/.claude/settings.json`) | Allowlisted domains (`github.com`, `api.github.com`, npm, configured Jira/gateway hosts) |
 | **Cursor CLI** (`cursor`) | `.cursor/sandbox.json` (`--sandbox enabled`) | Active (`preToolUse`, `failClosed: true`) | Managed by Cursor sandbox config |
-| **Ollama** (`ollama`) | `sandbox_exec.py` Seatbelt wrapper on `run_shell` (fail-closed) | Active on every tool call (`Read`/`Write`/`Edit`/`Glob`/`Grep`/`Bash`/`AskUserQuestion`) | Outbound network **denied** inside `run_shell`; parent Python process talks only to configured `ollamaBaseUrl` |
-| **OpenAI Codex** (`codex`) | `sandbox_exec.py` Seatbelt wrapper in headless runs (fail-closed) | Enforced by wrapper + caller guard | Filesystem confined; outbound allowed for OpenAI API |
-| **Google Gemini** (`gemini`) | `sandbox_exec.py` Seatbelt wrapper in headless runs (fail-closed) | Enforced by wrapper + caller guard | Filesystem confined; outbound allowed for Gemini API |
+| **Ollama** (`ollama`) | `sandbox_exec.py` Seatbelt wrapper on `run_shell` (fail-closed) | Active on every tool call (`Read`/`Write`/`Edit`/`Glob`/`Grep`/`Bash`/`AskUserQuestion`) | `(deny network*)` — **all** outbound/inbound TCP, UDP, DNS, IPv4, IPv6, and raw sockets blocked inside `run_shell`; parent Python talks only to configured `ollamaBaseUrl` |
+| **OpenAI Codex** (`codex`) | `sandbox_exec.py` Seatbelt wrapper + `EgressAllowlistProxy` (fail-closed) | Enforced by OS sandbox + egress proxy + caller guard | `(deny network*)` except parent loopback proxy allowing `api.openai.com`, `chatgpt.com`, `auth.openai.com`, `github.com`, `api.github.com` (ports 80/443; private/loopback/SSRF IPs blocked) |
+| **Google Gemini** (`gemini`) | `sandbox_exec.py` Seatbelt wrapper + `EgressAllowlistProxy` (fail-closed) | Enforced by OS sandbox + egress proxy + caller guard | `(deny network*)` except parent loopback proxy allowing `generativelanguage.googleapis.com`, `oauth2.googleapis.com`, `accounts.google.com`, `cloudcode-pa.googleapis.com`, `github.com`, `api.github.com` (ports 80/443; private/loopback/SSRF IPs blocked) |
+
+### Secret-File Protection Policy
+- **All `.env`, `.env.*` variants** (`.env.local`, `.env.production`, `.env.development`, `.env.staging`, `.env.test`, nested dirs, case variations, and symlinks) and **`.envrc`** are denied by **both** macOS Seatbelt (`sandbox_exec.py`) and `hooks/slipway-guard.py`.
+- **Git tracking never implies safety.** Only explicitly approved placeholder template filenames are readable: `.env.example`, `.env.sample`, `.env.dist`, and `.env.template`.
 
 ---
 
 ## 4. Known Limitations
 
-- **Command parsing is defense-in-depth, not proof of safety:** `tests/test_redteam_guard.py` validates known bypass patterns, but novel shell syntax or interpreter tricks can exist. Always treat the OS sandbox (`tests/test_seatbelt.py`) as the primary boundary.
+- **Command parsing is defense-in-depth, not proof of safety:** `tests/test_redteam_guard.py` validates known bypass patterns, but novel shell syntax or interpreter tricks can exist. Always treat the OS sandbox (`tests/test_seatbelt.py`) and local egress proxy as the primary boundary.
+- **No TLS MITM inspection inside allowed `CONNECT` tunnels:** `EgressAllowlistProxy` enforces destination hostnames, ports, and safe IP resolution (including redirects sent as new proxy requests), but does not decrypt TLS payloads sent to an already-allowlisted API host.
 - **macOS only:** Linux (`bubblewrap`/landlock) and Windows sandboxing are not implemented. Unsupported platforms fail fast rather than silently weakening isolation.
-- **Codex & Gemini interactive tool hooks:** Unlike Claude Code, Cursor, and built-in Ollama, Codex and Gemini CLIs do not currently expose an external `PreToolUse` hook wired into Slipway's `slipway-guard.py`; their headless runs rely on our Seatbelt filesystem wrapper + CLI-level controls.
+- **Codex & Gemini interactive tool hooks:** Unlike Claude Code, Cursor, and built-in Ollama, Codex and Gemini CLIs do not currently expose an external `PreToolUse` hook wired into Slipway's `slipway-guard.py`; their headless runs rely on our Seatbelt filesystem wrapper + `EgressAllowlistProxy` + CLI-level controls.
 - **Not a formal security audit:** Commercial deployments handling regulated repositories should undergo an independent security review prior to production rollout.

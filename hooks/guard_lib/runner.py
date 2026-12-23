@@ -85,7 +85,7 @@ def check_bash(cmd: str, cwd: str, slipway: bool) -> None:
                 escalate(slipway, f"network call to non-allowlisted host {_normalize_host(url_auth) or url_auth}")
     secret_read = (
         r"\b(?:cat|less|head|tail|more|cp|base64|grep|sed|awk|source)\b[^|;&]*?"
-        r"((?:\S*/)?\.(?:env|npmrc)(?:\.[\w.-]+)?|~/\.(?:aws|ssh)/\S*)(?=[\s'\"]|$)"
+        r"((?:\S*/)?(?:\.(?:env|npmrc)(?:\.[\w.-]+)?|\.envrc)|~/\.(?:aws|ssh)/\S*)(?=[\s'\"]|$)"
     )
     for path in re.findall(secret_read, cmd):
         if not is_tracked_env(path, cwd):
