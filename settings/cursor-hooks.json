@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "command": "/usr/bin/python3 -I ~/.claude/hooks/slipway-guard.py",
+        "timeout": 10,
+        "failClosed": true
+      }
+    ]
+  }
+}

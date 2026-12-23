@@ -1,0 +1,8 @@
+{
+  "_comment": "The agents Slipway may list chats from. Only these are offered at install, and Slipway reads nothing else. Adding one = a PR here plus an adapter in src/slipway/chats/.",
+  "agents": [
+    { "id": "claude", "name": "Claude Code", "detect": ["~/.claude/projects"], "adapter": true },
+    { "id": "cursor-ide", "name": "Cursor", "detect": ["~/Library/Application Support/Cursor/User/globalStorage/state.vscdb"], "adapter": true },
+    { "id": "cursor-cli", "name": "Cursor CLI", "detect": ["~/.cursor/chats"], "adapter": false }
+  ]
+}

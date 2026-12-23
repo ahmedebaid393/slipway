@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <linearGradient id="sw-bg" x1="48" y1="24" x2="464" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B1324" />
+      <stop offset="55%" stop-color="#101C34" />
+      <stop offset="100%" stop-color="#16233E" />
+    </linearGradient>
+    <radialGradient id="sw-glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(272 268) rotate(-23.5) scale(230 140)">
+      <stop offset="0%" stop-color="#06B6D4" stop-opacity="0.22" />
+      <stop offset="60%" stop-color="#2DD4BF" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#0B1324" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="sw-rim" x1="64" y1="16" x2="448" y2="496" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.34" />
+      <stop offset="40%" stop-color="#1E3A5F" stop-opacity="0.85" />
+      <stop offset="100%" stop-color="#1E3A5F" stop-opacity="0.55" />
+    </linearGradient>
+    <linearGradient id="sw-rail-top" x1="88" y1="358" x2="424" y2="212" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#06B6D4" />
+      <stop offset="55%" stop-color="#2DD4BF" />
+      <stop offset="100%" stop-color="#5EEAD4" />
+    </linearGradient>
+    <linearGradient id="sw-rail-bot" x1="128" y1="402" x2="400" y2="284" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0891B2" stop-opacity="0.72" />
+      <stop offset="100%" stop-color="#2DD4BF" stop-opacity="0.92" />
+    </linearGradient>
+    <linearGradient id="sw-sail" x1="210" y1="108" x2="365" y2="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#E2E8F0" />
+    </linearGradient>
+    <linearGradient id="sw-hull" x1="145" y1="295" x2="385" y2="150" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#CBD5E1" />
+      <stop offset="55%" stop-color="#E2E8F0" />
+      <stop offset="100%" stop-color="#F8FAFC" />
+    </linearGradient>
+  </defs>
+
+  <!-- Deep maritime slate-navy rounded squircle -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#sw-bg)" />
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#sw-glow)" />
+  <rect x="20" y="20" width="472" height="472" rx="108" stroke="url(#sw-rim)" stroke-width="8" />
+
+  <!-- Subtle precision launch ticks -->
+  <line x1="154" y1="357" x2="167" y2="387" stroke="#1E3A5F" stroke-width="6" stroke-linecap="round" />
+  <line x1="242" y1="319" x2="255" y2="349" stroke="#1E3A5F" stroke-width="6" stroke-linecap="round" />
+  <line x1="330" y1="281" x2="343" y2="311" stroke="#1E3A5F" stroke-width="6" stroke-linecap="round" />
+
+  <!-- Angled launch rails -->
+  <path d="M92 356 L416 215" stroke="url(#sw-rail-top)" stroke-width="22" stroke-linecap="round" />
+  <path d="M134 400 L398 285" stroke="url(#sw-rail-bot)" stroke-width="16" stroke-linecap="round" />
+
+  <!-- Forward-gliding geometric vessel / arrow hull -->
+  <polygon points="122,306 336,213 404,136 192,228" fill="url(#sw-hull)" />
+  <polygon points="192,228 242,108 404,136" fill="url(#sw-sail)" />
+  <!-- Crisp luminous spine highlight along the hull chine -->
+  <line x1="192" y1="228" x2="404" y2="136" stroke="#2DD4BF" stroke-opacity="0.45" stroke-width="3" stroke-linecap="round" />
+</svg>

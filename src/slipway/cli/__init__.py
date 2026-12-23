@@ -1,0 +1,1 @@
+"""Slipway Typer CLI entrypoints."""

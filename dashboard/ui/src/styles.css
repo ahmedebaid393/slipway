@@ -1,0 +1,172 @@
+/* Layer order: PrimeVue's styles sit between Tailwind's base and its utilities, so a utility class always wins.
+   The same order is given to PrimeVue (cssLayer in main.ts). */
+@layer theme, base, primevue, components, utilities;
+@import 'tailwindcss';
+@import 'tailwindcss-primeui';
+
+/* dark: follows the .app-dark class on <html> (theme store), like PrimeVue's darkModeSelector */
+@custom-variant dark (&:where(.app-dark, .app-dark *));
+
+@theme inline {
+  --color-success: var(--color-emerald-600);
+  --color-warning: var(--color-amber-500);
+  --color-danger: var(--color-rose-600);
+  --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+}
+body {
+  margin: 0;
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+  @apply bg-surface-50 font-sans text-color dark:bg-surface-950;
+}
+a {
+  color: inherit;
+}
+button {
+  font: inherit;
+  cursor: pointer;
+}
+:focus-visible {
+  outline: 2px solid var(--p-primary-color);
+  outline-offset: 2px;
+}
+
+/* the one surface: a hairline-bordered sheet, never a card inside a card */
+@utility sheet {
+  @apply rounded-xl border border-surface-200 bg-surface-0 dark:border-surface-800 dark:bg-surface-900;
+}
+@utility hairline {
+  @apply border-surface-200 dark:border-surface-800;
+}
+@utility muted {
+  @apply text-muted-color;
+}
+@utility mono {
+  font-family: var(--font-mono);
+}
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}
+@utility row-hover {
+  @apply transition-colors duration-150 hover:bg-surface-100 dark:hover:bg-surface-800;
+}
+@utility box {
+  @apply mono overflow-auto rounded-lg border border-surface-200 bg-surface-50 p-3 text-xs leading-relaxed dark:border-surface-800 dark:bg-surface-950;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 22rem;
+}
+@utility pulse-dot {
+  @apply inline-block h-2 w-2 rounded-full bg-primary;
+  animation: pulse 1.6s ease-in-out infinite;
+}
+@utility chip {
+  @apply inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors duration-150;
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.7);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pulse-dot {
+    animation: none;
+  }
+}
+
+/* the rendered markdown of a review document or chat */
+.md-doc h2,
+.md-doc h3,
+.md-doc h4,
+.md-doc h5,
+.md-doc h6 {
+  @apply font-semibold;
+  margin: 1.25rem 0 0.4rem;
+}
+.md-doc h2 {
+  font-size: 1.25rem;
+}
+.md-doc h3 {
+  font-size: 1.05rem;
+}
+.md-doc p {
+  margin: 0.4rem 0;
+  line-height: 1.6;
+}
+.md-doc code {
+  @apply mono rounded bg-surface-100 px-1 py-0.5 text-[0.85em] dark:bg-surface-800;
+}
+.md-doc a {
+  @apply text-primary underline;
+}
+.md-doc blockquote {
+  @apply border-l-2 border-surface-300 pl-3 text-muted-color dark:border-surface-600;
+  margin: 0.5rem 0;
+}
+.md-doc table {
+  @apply w-full border-collapse text-[0.9em];
+}
+.md-doc th,
+.md-doc td {
+  @apply border border-surface-200 px-2 py-1 text-left align-top dark:border-surface-700;
+}
+.md-doc th {
+  @apply bg-surface-50 font-semibold dark:bg-surface-800;
+}
+.md-doc hr {
+  @apply my-4 border-surface-200 dark:border-surface-700;
+}
+.md-li {
+  display: flex;
+  gap: 0.5rem;
+  margin: 0.25rem 0;
+  line-height: 1.55;
+  padding-left: calc(var(--depth, 0) * 1.1rem);
+}
+.md-li > .md-marker {
+  @apply shrink-0 text-muted-color;
+  min-width: 1rem;
+}
+
+/* xterm */
+.xterm {
+  height: 100%;
+}
+
+/* review: a version compared with the one before it */
+.dl {
+  @apply whitespace-pre-wrap border-l-[3px] border-transparent px-3 py-px;
+  overflow-wrap: anywhere;
+}
+.dl.eq {
+  @apply text-muted-color;
+}
+.dl.del {
+  @apply border-rose-600 bg-rose-50 dark:bg-rose-600/15;
+}
+.dl.add {
+  @apply border-emerald-600 bg-emerald-50 dark:bg-emerald-600/15;
+}
+.dl.del mark {
+  @apply rounded-sm bg-rose-200 line-through dark:bg-rose-600/40;
+}
+.dl.add mark {
+  @apply rounded-sm bg-emerald-200 dark:bg-emerald-600/40;
+}
+.dl mark {
+  color: inherit;
+}
