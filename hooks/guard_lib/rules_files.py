@@ -48,7 +48,7 @@ def check_protected_writes(cmd: str, cwd: str) -> None:
             )
 
 
-def check_file(tool: str, path: str, slipway: bool) -> None:
+def check_file(tool: str, path: str, slipway: bool, cwd: str | None = None) -> None:
     candidates = [path]
     if path:
         try:
@@ -62,7 +62,7 @@ def check_file(tool: str, path: str, slipway: bool) -> None:
             decide("deny", f"{tool} on {path}: approvals, overrides, the run lock and review comments are written only by you, in Slipway")
         if tool != "Read" and STATE_FILES.search(p):
             decide("deny", f"{tool} on {path}: {STATE_MSG}")
-        if any(pat.search(p) for pat in SECRET_PATHS) and not is_tracked_env(p):
+        if any(pat.search(p) for pat in SECRET_PATHS) and not is_tracked_env(p, cwd):
             escalate(slipway, f"{tool} on a secrets file {path}")
         if tool != "Read" and any(pat.search(p) for pat in PROTECTED_EDIT_PATHS):
             escalate(slipway or in_slipway(p), f"{tool} on protected path {path}")

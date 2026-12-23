@@ -83,13 +83,37 @@ def check_bash(cmd: str, cwd: str, slipway: bool) -> None:
         for url_auth in re.findall(r"https?://([^/\s?#\'\"\\]+)", seg):
             if not is_allowed_host(url_auth):
                 escalate(slipway, f"network call to non-allowlisted host {_normalize_host(url_auth) or url_auth}")
-    secret_read = (
-        r"(?:\b(?:cat|less|head|tail|more|cp|mv|ln|base64|grep|sed|awk|source|strings|xxd|od|hexdump|nl|tac|rev|sort|uniq|tar|zip|gzip|python3?|node|perl|ruby)\b[^|;&]*?|<\s*)"
-        r"((?:\S*/)?(?:\.(?:env|npmrc)(?:\.[\w.-]+)?|\.envrc)|(?:~|\$HOME)/\.(?:aws|ssh)/\S*)(?=[\s'\"]|$)"
+    secret_cmd_re = re.compile(
+        r"(?:\b(?:cat|less|head|tail|more|cp|mv|ln|base64|grep|sed|awk|source|strings|xxd|od|hexdump|nl|tac|rev|sort|uniq|tar|zip|gzip|python3?|node|perl|ruby)\b|<\s*)",
+        re.IGNORECASE,
     )
-    for path in re.findall(secret_read, cmd, re.IGNORECASE):
-        if not is_tracked_env(path, cwd):
-            escalate(slipway, f"reading or copying a secrets file ({path})")
+    secret_token_re = re.compile(
+        r"(?:^|[\s'\"(=<])((?:[^\s'\"(=<]*/)?(?:\.(?:env|npmrc)(?:\.[\w.-]+)?|\.envrc)|(?:~|\$HOME)/\.(?:aws|ssh)/[^\s'\")]*)(?=[\s'\")]|$)",
+        re.IGNORECASE,
+    )
+    seg_cwd = cwd
+    seg_rel: str | None = ""
+    for seg in re.split(r"(?:&&|\|\||[|;\n])+", cmd):
+        seg_s = seg.strip()
+        m_cd = re.match(r"^cd\s+(?:--\s+)?([^\s'\"]+|'[^']+'|\"[^\"]+\")", seg_s)
+        if m_cd:
+            tdir = os.path.expanduser(m_cd.group(1).strip("'\""))
+            if os.path.isabs(tdir):
+                seg_cwd = os.path.normpath(tdir)
+                seg_rel = None
+            else:
+                seg_cwd = os.path.normpath(os.path.join(seg_cwd, tdir))
+                seg_rel = os.path.normpath(os.path.join(seg_rel, tdir)) if seg_rel is not None else None
+        if not secret_cmd_re.search(seg):
+            continue
+        for path in secret_token_re.findall(seg):
+            check_path = path
+            check_base = seg_cwd
+            if seg_rel and not os.path.isabs(os.path.expanduser(path)) and not path.startswith(("$HOME", "~")):
+                check_path = os.path.join(seg_rel, path)
+                check_base = cwd
+            if not is_tracked_env(check_path, check_base):
+                escalate(slipway, f"reading or copying a secrets file ({path})")
     wcmd = HARMLESS_REDIRECT.sub(" ", cmd)  # "2>&1" or ">/dev/null" is not a write to a guarded file
     if BASH_WRITE.search(wcmd) and HUMAN_ONLY.search(wcmd):
         decide("deny", "shell write to an approvals or review-comments file: only you write those, in Slipway")
@@ -146,7 +170,7 @@ def run_main() -> None:
         path = tin.get("file_path") or tin.get("notebook_path") or ""
         raw_p = os.path.expanduser(path)
         abs_p = os.path.abspath(raw_p if os.path.isabs(raw_p) else os.path.join(cwd, raw_p))
-        check_file(tool, abs_p, slipway or in_slipway(abs_p))
+        check_file(tool, abs_p, slipway or in_slipway(abs_p), cwd=cwd)
     elif tool.startswith(("mcp__atlassian__", "mcp__cursor__")):
         check_atlassian(tool, tin)
     allow()

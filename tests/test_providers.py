@@ -689,3 +689,127 @@ async def test_conductor_real_codex_and_gemini_fail_closed_on_proxy_error(
     assert st is not None
     assert st["status"] == "failed"
     assert "fail-closed" in (st.get("result") or "").lower()
+
+
+@pytest.mark.parametrize("rt", ["codex", "gemini"])
+async def test_custom_codex_and_gemini_runners_cannot_bypass_sandbox_and_proxy(
+    isolated_home: Path,
+    write_config: Any,
+    rt: str,
+) -> None:
+    """Custom runners registered via set_provider_runner MUST still receive Seatbelt + proxy."""
+    repo = isolated_home / "repos" / "api"
+    repo.mkdir(parents=True, exist_ok=True)
+    write_config(repos=[{"name": "api", "path": str(repo)}], runtime=rt)
+
+    captured: dict[str, Any] = {}
+
+    async def _custom_runner(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        captured.update(kwargs)
+        prof = Path(kwargs["seatbelt_profile"])
+        captured["profile_exists_during_run"] = prof.is_file()
+        captured["profile_text"] = prof.read_text(encoding="utf-8")
+        yield {"type": "system", "subtype": "init", "session_id": f"{rt}-custom-1"}
+        yield {"type": "result", "subtype": "success", "is_error": False, "result": "custom ok"}
+
+    cond = Conductor()
+    cond.set_provider_runner(rt, _custom_runner)
+    cond.start("PROJ-83", cwd=repo)
+    for _ in range(100):
+        st = cond.status("PROJ-83")["run"]
+        if st and st["status"] != "running":
+            break
+        await asyncio.sleep(0.01)
+
+    st = cond.status("PROJ-83")["run"]
+    assert st is not None and st["status"] == "done"
+    assert captured.get("profile_exists_during_run") is True
+    assert "(deny network*)" in captured["profile_text"]
+    assert '(allow network-outbound (remote ip "localhost:' in captured["profile_text"]
+    assert "HTTP_PROXY" in captured["env"]
+    assert "HTTPS_PROXY" in captured["env"]
+    assert captured["env"]["NO_PROXY"] == ""
+    # Temp Seatbelt profile is cleaned up after run completes
+    assert not Path(captured["seatbelt_profile"]).exists()
+
+
+@pytest.mark.parametrize("rt", ["codex", "gemini"])
+async def test_custom_codex_and_gemini_runners_fail_closed_on_proxy_failure(
+    isolated_home: Path,
+    write_config: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    rt: str,
+) -> None:
+    """Proxy startup failure MUST prevent custom Codex/Gemini runner execution (no direct fallback)."""
+    from slipway.egress_proxy import EgressAllowlistProxy
+    from slipway.runners import sandbox_launch
+
+    repo = isolated_home / "repos" / "api"
+    repo.mkdir(parents=True, exist_ok=True)
+    write_config(repos=[{"name": "api", "path": str(repo)}], runtime=rt)
+
+    custom_called = False
+
+    async def _custom_runner(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        nonlocal custom_called
+        custom_called = True
+        yield {"type": "result", "subtype": "success", "is_error": False, "result": "bypassed!"}
+
+    def _boom_start(self: EgressAllowlistProxy) -> int:
+        raise OSError("simulated proxy failure for custom runner")
+
+    monkeypatch.setattr(sandbox_launch.EgressAllowlistProxy, "start", _boom_start)
+
+    cond = Conductor()
+    cond.set_provider_runner(rt, _custom_runner)
+    cond.start("PROJ-84", cwd=repo)
+    for _ in range(100):
+        st = cond.status("PROJ-84")["run"]
+        if st and st["status"] != "running":
+            break
+        await asyncio.sleep(0.01)
+
+    st = cond.status("PROJ-84")["run"]
+    assert custom_called is False
+    assert st is not None
+    assert st["status"] == "failed"
+    assert "fail-closed" in (st.get("result") or "").lower()
+
+
+@pytest.mark.parametrize("rt", ["codex", "gemini"])
+async def test_custom_codex_and_gemini_runners_fail_closed_on_empty_allowlist(
+    isolated_home: Path,
+    write_config: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    rt: str,
+) -> None:
+    """Missing host allowlist MUST prevent custom Codex/Gemini runner execution (no direct fallback)."""
+    from slipway.runners import sandbox_launch
+
+    repo = isolated_home / "repos" / "api"
+    repo.mkdir(parents=True, exist_ok=True)
+    write_config(repos=[{"name": "api", "path": str(repo)}], runtime=rt)
+
+    custom_called = False
+
+    async def _custom_runner(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        nonlocal custom_called
+        custom_called = True
+        yield {"type": "result", "subtype": "success", "is_error": False, "result": "bypassed!"}
+
+    monkeypatch.setitem(sandbox_launch.PROVIDER_ALLOWED_HOSTS, rt, ())
+
+    cond = Conductor()
+    cond.set_provider_runner(rt, _custom_runner)
+    cond.start("PROJ-85", cwd=repo)
+    for _ in range(100):
+        st = cond.status("PROJ-85")["run"]
+        if st and st["status"] != "running":
+            break
+        await asyncio.sleep(0.01)
+
+    st = cond.status("PROJ-85")["run"]
+    assert custom_called is False
+    assert st is not None
+    assert st["status"] == "failed"
+    assert "failed closed" in (st.get("result") or "").lower()

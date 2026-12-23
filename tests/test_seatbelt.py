@@ -285,6 +285,88 @@ async def test_conductor_real_codex_and_gemini_run_under_seatbelt_and_proxy(
     assert captured["secret_rc"] != 0
 
 
+@pytest.mark.parametrize("runtime", ["codex", "gemini"])
+async def test_seatbelt_custom_codex_and_gemini_runners_enforce_kernel_sandbox_and_proxy(
+    isolated_home: Path,
+    write_config: Any,
+    tmp_path: Path,
+    runtime: str,
+) -> None:
+    """Custom runners registered via set_provider_runner MUST execute under real Seatbelt + proxy."""
+    import asyncio
+
+    from slipway.runners.conductor import Conductor
+
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    secret = wt / ".env.production"
+    secret.write_text("SECRET=CUSTOM_KERNEL_BLOCKED\n", encoding="utf-8")
+    write_config(repos=[{"name": "api", "path": str(wt)}], runtime=runtime)
+
+    captured: dict[str, Any] = {}
+
+    async def _custom_runner(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        prof = Path(kwargs["seatbelt_profile"])
+        captured["profile_text"] = prof.read_text(encoding="utf-8")
+        r_sec = _run_sandboxed(prof, [sys.executable, "-c", f"print(open({str(secret)!r}).read())"], wt)
+        r_net = _run_sandboxed(prof, [sys.executable, "-c", "import socket; socket.getaddrinfo('example.com', 443)"], wt)
+        captured["secret_rc"] = r_sec.returncode
+        captured["net_rc"] = r_net.returncode
+        yield {"type": "system", "subtype": "init", "session_id": f"{runtime}-custom-sb-1"}
+        yield {"type": "result", "subtype": "success", "is_error": False, "result": "ok", "total_cost_usd": None}
+
+    cond = Conductor()
+    cond.set_provider_runner(runtime, _custom_runner)
+    cond.start("PROJ-903", cwd=wt)
+    for _ in range(100):
+        st = cond.status("PROJ-903")["run"]
+        if st and st["status"] != "running":
+            break
+        await asyncio.sleep(0.01)
+
+    st = cond.status("PROJ-903")["run"]
+    assert st is not None and st["status"] == "done"
+    assert "(deny network*)" in captured["profile_text"]
+    assert "HTTP_PROXY" in captured["env"] and captured["env"]["NO_PROXY"] == ""
+    assert captured["secret_rc"] != 0
+    assert captured["net_rc"] != 0
+
+
+def test_seatbelt_blocks_template_symlinks_created_after_sandbox_init(tmp_path: Path) -> None:
+    """Symlinks named .env.example/.env.sample created AFTER sandbox init remain kernel-blocked."""
+    wt, tdir = tmp_path / "wt", tmp_path / "ticket"
+    nested = wt / "services" / "api"
+    nested.mkdir(parents=True)
+    tdir.mkdir()
+    secret = wt / ".env.production"
+    secret.write_text("SECRET=POST_INIT_SYMLINK\n", encoding="utf-8")
+
+    # Initialize Seatbelt profile BEFORE any template symlinks exist
+    prof = sandbox_exec.write_temp_profile(sandbox_exec.build_seatbelt_profile(worktree=wt, ticket_dir=tdir))
+    try:
+        # Create symlinks AFTER sandbox initialization
+        (wt / ".env.example").symlink_to(secret)
+        (nested / ".env.sample").symlink_to(secret)
+        (nested / ".env.template").write_text("SAFE=placeholder\n", encoding="utf-8")
+
+        r1 = _sh(prof, "cat .env.example", wt)
+        assert r1.returncode != 0 and "POST_INIT_SYMLINK" not in r1.stdout
+
+        r2 = _sh(prof, "cat services/api/.env.sample", wt)
+        assert r2.returncode != 0 and "POST_INIT_SYMLINK" not in r2.stdout
+
+        # Sandboxed process also cannot create a new .env.dist symlink pointing to secret
+        r3 = _sh(prof, "ln -s .env.production .env.dist", wt)
+        assert r3.returncode != 0 and not (wt / ".env.dist").exists()
+
+        # Genuine approved template remains readable
+        r4 = _sh(prof, "cat services/api/.env.template", wt)
+        assert r4.returncode == 0 and "placeholder" in r4.stdout
+    finally:
+        prof.unlink(missing_ok=True)
+
+
 @pytest.mark.parametrize("tpl", [".env.example", ".env.sample", ".env.dist", ".env.template"])
 def test_seatbelt_allows_approved_env_templates(tmp_path: Path, tpl: str) -> None:
     wt, tdir = tmp_path / "wt", tmp_path / "ticket"

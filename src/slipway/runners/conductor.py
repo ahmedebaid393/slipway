@@ -72,6 +72,7 @@ class Conductor:
         self._starter = fn
 
     def set_provider_runner(self, provider: str, fn: Callable[..., AsyncIterator[Any]] | None) -> None:
+        """Register a provider runner override (for tests/adapters; Codex/Gemini still run sandboxed)."""
         if fn is None:
             self._provider_starters.pop(provider, None)
         else:

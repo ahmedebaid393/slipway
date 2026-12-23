@@ -29,7 +29,7 @@ Slipway treats all external text processed by agents as **potentially adversaria
 Slipway intentionally separates **kernel-enforced OS controls** from **application-level controls**:
 
 1. **OS-Level Sandbox (macOS Seatbelt — `/usr/bin/sandbox-exec`, Kernel Enforced):**
-   - Implemented in [sandbox_exec.py](../src/slipway/sandbox_exec.py) for `ollama` (`run_shell`) and for `codex`/`gemini` (both Conductor and headless runs via [sandbox_launch.py](../src/slipway/runners/sandbox_launch.py)).
+   - Implemented in [sandbox_exec.py](../src/slipway/sandbox_exec.py) for `ollama` (`run_shell`) and for `codex`/`gemini` (every Conductor launch — including custom runners registered via `Conductor.set_provider_runner()` — and every headless launch via [sandbox_launch.py](../src/slipway/runners/sandbox_launch.py)).
    - Enforces kernel-level default-deny writes (`(deny file-write*)` with explicit allowlisted subpaths), kernel-level denials on human-only ticket files and `~/.slipway/STOP`, kernel-level read & write/rename/link denials on `.env*`/`.envrc`/`.npmrc`/`.ui-token`/`~/.ssh`/`~/.aws`, and kernel-level `(deny network*)`.
    - Inherited automatically by all child and grandchild subprocesses regardless of shell quoting, interpreters (`python3`, `node`, `bash`), or alternate path spellings.
 2. **Parent-Process Egress Allowlist Proxy (`EgressAllowlistProxy`, OS + Parent-Process Enforced):**
@@ -61,7 +61,7 @@ Slipway intentionally separates **kernel-enforced OS controls** from **applicati
 
 ### Secret-File Policy Summary
 - **Protected secret patterns:** `.env`, any `.env.*` variant (`.env.local`, `.env.production`, `.env.development`, `.env.staging`, `.env.test`, `.env.production.local`, uppercase/mixed-case variants, nested directories, linked git worktrees, symlinks, and files created after sandbox initialization), `.envrc`, `.npmrc`, `~/.slipway/.ui-token`, `~/.ssh/`, and `~/.aws/`.
-- **Explicit allowlist only:** Only `.env.example`, `.env.sample`, `.env.dist`, and `.env.template` (and only when they are real files, **never** symlinks pointing to a secret file) are readable.
+- **Explicit allowlist only:** Only `.env.example`, `.env.sample`, `.env.dist`, and `.env.template` are readable, and **only** when the requested path is an existing regular non-symlink file (both leaf and intermediate path components are verified to be non-symlinks, and the resolved target must be a regular approved template file).
 - **Git tracking never implies safety:** Accidentally committed `.env.production` or `.env.staging` files remain blocked at both OS Seatbelt and application-guard layers.
 
 ---

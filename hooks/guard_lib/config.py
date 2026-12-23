@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 from typing import Any
 
 HOME = os.path.expanduser("~")
@@ -84,17 +85,74 @@ APPROVED_ENV_TEMPLATES = frozenset({
 })
 
 
-def is_approved_env_template(path: str) -> bool:
-    """True only for explicitly approved placeholder template filenames (never inferred from git)."""
+def is_approved_env_template(path: str, cwd: str | None = None) -> bool:
+    """True only when `path` resolves to an existing regular, non-symlink approved template.
+
+    Rejects symlinks (both the file itself and any symlinked path component relative to
+    `cwd`), missing or non-regular files, and any target whose resolved basename is not in
+    ``APPROVED_ENV_TEMPLATES``. Never infers safety from Git tracking.
+    """
     if not path:
         return False
-    name = os.path.basename(path.strip().rstrip("/")).lower()
-    return name in APPROVED_ENV_TEMPLATES
+    cleaned = path.strip().strip("'\"")
+    if not cleaned:
+        return False
+    if cleaned.startswith("$HOME/"):
+        cleaned = HOME + cleaned[5:]
+    elif cleaned == "$HOME":
+        cleaned = HOME
+    expanded = os.path.expanduser(cleaned)
+    base_dir = cwd or os.getcwd()
+    joined = expanded if os.path.isabs(expanded) else os.path.join(base_dir, expanded)
+    norm = os.path.normpath(joined)
+
+    if os.path.basename(norm).lower() not in APPROVED_ENV_TEMPLATES:
+        return False
+
+    try:
+        lst = os.lstat(norm)
+    except OSError:
+        return False
+    if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
+        return False
+
+    try:
+        real = os.path.realpath(norm)
+        rst = os.stat(real)
+    except OSError:
+        return False
+    if not stat.S_ISREG(rst.st_mode):
+        return False
+    if os.path.basename(real).lower() not in APPROVED_ENV_TEMPLATES:
+        return False
+
+    real_base = os.path.realpath(base_dir)
+    if not os.path.isabs(expanded):
+        cur = real_base
+        for part in os.path.normpath(expanded).split(os.sep):
+            if not part or part == ".":
+                continue
+            cur = os.path.join(cur, part)
+            if os.path.islink(cur):
+                return False
+    else:
+        for root_cand in (os.path.normpath(base_dir), real_base):
+            if norm.startswith(root_cand + os.sep):
+                cur = root_cand
+                for part in norm[len(root_cand) + 1 :].split(os.sep):
+                    if not part or part == ".":
+                        continue
+                    cur = os.path.join(cur, part)
+                    if os.path.islink(cur):
+                        return False
+                break
+
+    return True
 
 
 def is_tracked_env(path: str, cwd: str | None = None) -> bool:
-    """Backward-compatible alias: returns True only for explicitly approved .env templates."""
-    return is_approved_env_template(path)
+    """Backward-compatible alias: returns True only for verified regular approved templates."""
+    return is_approved_env_template(path, cwd=cwd)
 
 
 def slipway_dir() -> str:

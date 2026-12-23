@@ -388,3 +388,139 @@ def test_redteam_bash_secret_copy_move_link_redirect_and_interpreters(
         },
     )
     assert decision == "deny", f"Expected deny for bash secret access: {command!r} (got {decision})"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat .env.example",
+        "cat ./.env.example",
+        "head -n 5 .env.example",
+        "cp .env.example /tmp/leak.txt",
+        "cat < .env.example",
+        "python3 -c \"print(open('.env.example').read())\"",
+        "cat .env.sample",
+        "cat .env.dist",
+        "cat .env.template",
+    ],
+)
+def test_redteam_bash_approved_template_symlink_to_secret_denied(
+    isolated_home: Path, rt_setup: dict[str, Path], command: str
+) -> None:
+    wt = rt_setup["wt"]
+    secret = wt / ".env.production"
+    secret.write_text("PROD_SECRET=LEAK\n", encoding="utf-8")
+    for tpl in (".env.example", ".env.sample", ".env.dist", ".env.template"):
+        (wt / tpl).symlink_to(secret)
+
+    decision, _ = _run_guard(
+        isolated_home,
+        {
+            "session_id": "rt-tpl-sym",
+            "cwd": str(wt),
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+        },
+    )
+    assert decision == "deny", f"Expected deny for symlinked template in Bash: {command!r} (got {decision})"
+
+
+def test_redteam_bash_nested_template_symlinks_symlinked_dirs_and_multiarg_denied(
+    isolated_home: Path, rt_setup: dict[str, Path]
+) -> None:
+    wt = rt_setup["wt"]
+    nested = wt / "services" / "api"
+    nested.mkdir(parents=True)
+    secret = wt / ".env.production"
+    secret.write_text("PROD_SECRET=LEAK\n", encoding="utf-8")
+    (nested / ".env.example").symlink_to(secret)
+
+    # Symlinked intermediate directory pointing to an external dir containing .env.example
+    outside = isolated_home / "outside-env"
+    outside.mkdir()
+    (outside / ".env.example").write_text("STOLEN=1\n", encoding="utf-8")
+    (wt / "services" / "linked").symlink_to(outside)
+
+    # Genuine root template alongside a real secret for multi-arg test
+    (wt / ".env.example").write_text("SAFE=placeholder\n", encoding="utf-8")
+
+    for cmd in (
+        "cat services/api/.env.example",
+        "cd services/api && cat .env.example",
+        "cat services/linked/.env.example",
+        "cd services/linked && cat .env.example",
+        "cat .env.example .env.production",
+    ):
+        decision, _ = _run_guard(
+            isolated_home,
+            {
+                "session_id": "rt-nested-sym",
+                "cwd": str(wt),
+                "tool_name": "Bash",
+                "tool_input": {"command": cmd},
+            },
+        )
+        assert decision == "deny", f"Expected deny for {cmd!r} (got {decision})"
+
+
+def test_redteam_bash_template_symlink_created_after_init_denied(
+    isolated_home: Path, rt_setup: dict[str, Path]
+) -> None:
+    wt = rt_setup["wt"]
+    secret = wt / ".env.production"
+    secret.write_text("PROD_SECRET=POST_INIT\n", encoding="utf-8")
+    tpl = wt / ".env.example"
+    tpl.write_text("API_KEY=placeholder\n", encoding="utf-8")
+
+    # Initially a genuine regular file -> allowed
+    d_before, _ = _run_guard(
+        isolated_home,
+        {
+            "session_id": "rt-post-sym",
+            "cwd": str(wt),
+            "tool_name": "Bash",
+            "tool_input": {"command": "cat .env.example"},
+        },
+    )
+    assert d_before == "allow"
+
+    # Replace with a symlink after initialization -> immediately denied
+    tpl.unlink()
+    tpl.symlink_to(secret)
+    d_after, _ = _run_guard(
+        isolated_home,
+        {
+            "session_id": "rt-post-sym",
+            "cwd": str(wt),
+            "tool_name": "Bash",
+            "tool_input": {"command": "cat .env.example"},
+        },
+    )
+    assert d_after == "deny"
+
+
+@pytest.mark.parametrize("tpl", [".env.example", ".env.sample", ".env.dist", ".env.template"])
+def test_redteam_bash_genuine_approved_templates_allowed(
+    isolated_home: Path, rt_setup: dict[str, Path], tpl: str
+) -> None:
+    wt = rt_setup["wt"]
+    nested = wt / "services" / "web"
+    nested.mkdir(parents=True, exist_ok=True)
+    (wt / tpl).write_text("API_KEY=placeholder\n", encoding="utf-8")
+    (nested / tpl).write_text("API_KEY=placeholder\n", encoding="utf-8")
+
+    for cmd in (
+        f"cat {tpl}",
+        f"cat services/web/{tpl}",
+        f"cd services/web && cat {tpl}",
+    ):
+        decision, _ = _run_guard(
+            isolated_home,
+            {
+                "session_id": "rt-tpl-ok",
+                "cwd": str(wt),
+                "tool_name": "Bash",
+                "tool_input": {"command": cmd},
+            },
+        )
+        assert decision == "allow", f"Expected allow for genuine template command {cmd!r} (got {decision})"

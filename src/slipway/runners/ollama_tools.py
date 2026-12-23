@@ -51,8 +51,10 @@ def _build_ollama_agent(model_obj: Any) -> Agent[OllamaDeps, str]:
         end_line: int = 400,
     ) -> str:
         """Read lines from a file on disk."""
+        raw_p = Path(file_path).expanduser()
+        raw_target = raw_p if raw_p.is_absolute() else ctx.deps.cwd / raw_p
         resolved = str(_resolve_path(ctx.deps.cwd, file_path))
-        if is_secret_path(resolved):
+        if is_secret_path(raw_target) or is_secret_path(resolved):
             return f"ERROR: reading secret file is denied: {file_path}"
         ok, _, err = await _authorize_tool(ctx.deps, "Read", {"file_path": resolved})
         _append_ndjson(
@@ -73,8 +75,10 @@ def _build_ollama_agent(model_obj: Any) -> Agent[OllamaDeps, str]:
     @agent.tool
     async def write_file(ctx: RunContext[OllamaDeps], file_path: str, content: str) -> str:
         """Write full text content to a file, creating parent directories if needed."""
+        raw_p = Path(file_path).expanduser()
+        raw_target = raw_p if raw_p.is_absolute() else ctx.deps.cwd / raw_p
         resolved = str(_resolve_path(ctx.deps.cwd, file_path))
-        if is_secret_path(resolved):
+        if is_secret_path(raw_target) or is_secret_path(resolved):
             return f"ERROR: modifying secret file is denied: {file_path}"
         ok, _, err = await _authorize_tool(
             ctx.deps, "Write", {"file_path": resolved, "content": content}
@@ -98,8 +102,10 @@ def _build_ollama_agent(model_obj: Any) -> Agent[OllamaDeps, str]:
         ctx: RunContext[OllamaDeps], file_path: str, old_string: str, new_string: str
     ) -> str:
         """Replace an exact substring in an existing file."""
+        raw_p = Path(file_path).expanduser()
+        raw_target = raw_p if raw_p.is_absolute() else ctx.deps.cwd / raw_p
         resolved = str(_resolve_path(ctx.deps.cwd, file_path))
-        if is_secret_path(resolved):
+        if is_secret_path(raw_target) or is_secret_path(resolved):
             return f"ERROR: modifying secret file is denied: {file_path}"
         ok, _, err = await _authorize_tool(
             ctx.deps,

@@ -14,7 +14,7 @@
   <img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white" />
   <img alt="FastAPI" src="https://img.shields.io/badge/backend-FastAPI-009688?logo=fastapi&logoColor=white" />
   <img alt="Vue 3" src="https://img.shields.io/badge/console-Vue%203%20%2B%20TS-42b883?logo=vuedotjs&logoColor=white" />
-  <img alt="Tests" src="https://img.shields.io/badge/pytest-962%20passing-0ea5e9" />
+  <img alt="Tests" src="https://img.shields.io/badge/pytest-986%20passing-0ea5e9" />
   <img alt="Platform" src="https://img.shields.io/badge/platform-macOS-111827?logo=apple&logoColor=white" />
   <img alt="License" src="https://img.shields.io/badge/license-MIT-64748b" />
 </p>

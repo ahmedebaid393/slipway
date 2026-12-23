@@ -40,7 +40,9 @@ def is_secret_path(path: str | Path) -> bool:
         name = cand.name.lower()
         if cand == ui_token or name == ".ui-token" or name == ".npmrc" or name == ".envrc":
             return True
-        if (name == ".env" or name.startswith(".env.")) and name not in APPROVED_ENV_TEMPLATES:
+        if (name == ".env" or name.startswith(".env.")) and (
+            name not in APPROVED_ENV_TEMPLATES or cand.is_symlink()
+        ):
             return True
         for sdir in secret_dirs:
             if cand == sdir or sdir in cand.parents:
