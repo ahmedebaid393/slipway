@@ -10,7 +10,7 @@ A complete installation, configuration, and operations manual for running Slipwa
 
 | Requirement | Notes |
 |---|---|
-| **OS** | macOS (Apple Silicon or Intel) — required for Keychain, Seatbelt sandboxing, `launchd`, and native notifications |
+| **OS** | **macOS 14+ (Apple Silicon or Intel)** — required for `/usr/bin/sandbox-exec` (Seatbelt), Keychain, `launchd`, and native notifications. **Linux and Windows are unsupported** and fail fast without silently disabling security controls. |
 | **Python Runtime** | `uv` (provisions Python 3.12+ automatically); Node.js is only needed to rebuild `dashboard/ui/` |
 | **Agent Harness** | **Ollama** (free local default fallback), Claude Code, Cursor CLI (`agent`), OpenAI Codex CLI (`codex`), or Google Gemini CLI (`gemini`) |
 | **Git & GitHub** | `git` and authenticated GitHub CLI (`gh auth login`) |

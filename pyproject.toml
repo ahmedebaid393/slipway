@@ -7,7 +7,7 @@ name = "slipway"
 version = "1.0.0"
 description = "Local-first AI engineering delivery console and workflow engine"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 license = {text = "MIT"}
 authors = [
     {name = "Ahmed Ebid", email = "ahmed.ebaid.393@gmail.com"},
@@ -47,6 +47,7 @@ packages = ["src/slipway"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 
 [tool.ruff]

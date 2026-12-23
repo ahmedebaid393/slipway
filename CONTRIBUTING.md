@@ -25,15 +25,21 @@ All installed links under `~/.claude/` point directly to your local checkout, so
 Run the full test and lint suite before opening a pull request:
 
 ```bash
-# Python linter and test suite (500+ automated tests; runs in isolated temporary HOME directories)
+# Python linter and full automated suite (790+ deterministic tests in isolated temporary HOME dirs)
 uv run ruff check src tests hooks
 uv run pytest
+
+# Guard hook & adversarial red-team checks
+uv run pytest tests/test_guard.py -q
 
 # Console TypeScript type-check and production bundle
 cd dashboard && npm run typecheck && npm run build
 ```
 
-All `pytest` tests isolate filesystem state into temporary directories and inject deterministic fake/test runners (`TestModel` for PydanticAI, mock conductors for FastAPI), so running tests never modifies `~/.slipway` or invokes live external APIs.
+Test categories:
+- **Unit & contract tests** — engine modules, FastAPI routes/security, WebSockets, POSIX PTY, Typer CLI, PydanticAI agents, and mocked provider runners (`TestModel` / fake streams)
+- **Guard policy tests** — `hooks/slipway-guard.py` executed via `python3 -I` against Claude Code & Cursor payloads (never touches real `~/.slipway` or external APIs)
+- **Git/worktree & OS sandbox integration** — added in `tests/test_seatbelt.py` and `tests/test_e2e_workflow.py` (macOS `/usr/bin/sandbox-exec` + real temporary Git repositories/worktrees)
 
 For live console iteration, run the server in auto-reload mode:
 
@@ -62,7 +68,7 @@ Restart Claude Code whenever you modify skill frontmatter, agent definitions, or
 | `settings/` | Claude Code / Cursor hook manifests and allowed chat-reader agent definitions |
 | `assets/icons/` | Vector brand marks, dark/light wordmarks, and macOS `AppIcon.icns` |
 | `tests/` | Automated `pytest` suite covering all engine, security, runner, CLI, and FastAPI modules |
-| `docs/` | [Getting Started](docs/getting-started.md), [Onboarding](docs/onboarding.md), and [For Reviewers](docs/for-reviewers.md) |
+| `docs/` | [Getting Started](docs/getting-started.md), [Onboarding](docs/onboarding.md), [For Reviewers](docs/for-reviewers.md), and [Security Model](docs/security-model.md) |
 | `install.sh` | Lightweight macOS bootstrapper delegating to `slipway install` |
 
 ## Dependency Hygiene

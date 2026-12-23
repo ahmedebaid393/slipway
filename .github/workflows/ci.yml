@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    name: macOS Python 3.12 & Vue 3 Verification
+    runs-on: macos-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Sync Python 3.12 environment
+        run: uv sync --python 3.12 --frozen
+
+      - name: Run Ruff lint
+        run: uv run ruff check src tests hooks
+
+      - name: Run pytest suite
+        run: uv run pytest -q
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+
+      - name: Type-check and build Vue 3 console
+        run: |
+          npm --prefix dashboard ci
+          npm --prefix dashboard run typecheck
+          npm --prefix dashboard run build

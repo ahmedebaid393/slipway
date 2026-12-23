@@ -136,10 +136,18 @@ npm --prefix dashboard run typecheck && npm --prefix dashboard run build
 
 All **790 automated `pytest` tests** run fully offline against isolated temporary `HOME` directories—covering policy hook invariants, multi-provider runners (Ollama, Claude, Cursor, Codex, Gemini), FastAPI auth/CSRF/CSP/ETag, WebSocket telemetry, POSIX PTY lifecycle, versioned document gates, unified diff parsing, PydanticAI agents, and Typer CLI commands.
 
+## Platform Support
+
+| Platform | Status | Notes |
+|---|---|---|
+| **macOS 14+ (Apple Silicon & Intel)** | **Supported** | Requires `uv`, Python 3.12+, `git`, `gh`, `/usr/bin/sandbox-exec` (Seatbelt), Keychain, and `launchd` |
+| **Linux / Windows** | **Unsupported** | Installer and service commands fail fast with an explicit error; security controls are never silently downgraded |
+
 ## Documentation Map
 
 - [docs/onboarding.md](docs/onboarding.md) — Interactive first-run walkthrough with an isolated sandbox ticket
 - [docs/getting-started.md](docs/getting-started.md) — Requirements, headless install variables, profiles, runtimes, and diagnostics
+- [docs/security-model.md](docs/security-model.md) — Threat model, trust boundaries, and per-provider OS sandbox enforcement
 - [docs/for-reviewers.md](docs/for-reviewers.md) — Playbook for teammates reviewing Slipway pull requests
 - [dashboard/README.md](dashboard/README.md) — Web console guide (telemetry, Diff Inspector, tokens, policy panel, PTY)
 - [skills/slipway/README.md](skills/slipway/README.md) — Workflow stages, CLI subcommands, and state schema
