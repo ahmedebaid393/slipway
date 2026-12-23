@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import subprocess
+import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -60,9 +61,10 @@ def _check_guard(tool_name: str, tool_input: dict[str, Any], deps: OllamaDeps) -
         "tool_name": tool_name,
         "tool_input": tool_input,
     }
+    py_bin = "/usr/bin/python3" if sys.platform == "darwin" else sys.executable
     try:
         res = subprocess.run(
-            ["/usr/bin/python3", "-I", str(guard_script)],
+            [py_bin, "-I", str(guard_script)],
             input=json.dumps(payload),
             capture_output=True,
             text=True,
