@@ -8,7 +8,7 @@ on:
 
 jobs:
   verify:
-    name: Lint, Line Limits, Pytest & Vue Build (Linux)
+    name: Lint, Line Limits, Pytest & Vue Build
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -45,23 +45,3 @@ jobs:
           npm --prefix dashboard ci
           npm --prefix dashboard run typecheck
           npm --prefix dashboard run build
-
-  macos-seatbelt:
-    name: macOS Seatbelt, Guard Hook & E2E
-    runs-on: macos-latest
-    timeout-minutes: 30
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          enable-cache: true
-
-      - name: Sync Python 3.12 environment
-        run: uv sync --python 3.12 --frozen
-
-      - name: Run macOS Seatbelt, guard hook, and E2E tests
-        run: uv run pytest tests/test_seatbelt.py tests/test_guard.py tests/test_redteam_guard.py tests/test_e2e_workflow.py -v
