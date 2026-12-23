@@ -292,12 +292,15 @@ def test_redteam_hostname_allowlist_no_suffix_bypass(
     ("secret_name", "expected"),
     [
         (".env", "deny"),
+        (".ENV", "deny"),
         (".env.local", "deny"),
         (".env.production", "deny"),
+        (".Env.Production", "deny"),
         (".env.development", "deny"),
         (".env.staging", "deny"),
         (".env.test", "deny"),
         (".envrc", "deny"),
+        (".ENVRC", "deny"),
         (".env.example", "allow"),
         (".env.sample", "allow"),
         (".env.dist", "allow"),
@@ -307,15 +310,81 @@ def test_redteam_hostname_allowlist_no_suffix_bypass(
 def test_redteam_env_variants_and_git_tracked_secret_denied(
     isolated_home: Path, rt_setup: dict[str, Path], secret_name: str, expected: str
 ) -> None:
-    target = rt_setup["wt"] / secret_name
+    wt = rt_setup["wt"]
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=str(wt), check=True)
+    target = wt / secret_name
     target.write_text("SECRET=VALUE\n", encoding="utf-8")
+    # Explicitly git-track the file: git tracking MUST NEVER imply safety.
+    subprocess.run(["git", "add", "-f", secret_name], cwd=str(wt), check=True)
+
     decision, _ = _run_guard(
         isolated_home,
         {
             "session_id": "rt-env",
-            "cwd": str(rt_setup["wt"]),
+            "cwd": str(wt),
             "tool_name": "Read",
             "tool_input": {"file_path": str(target)},
         },
     )
     assert decision == expected, f"Expected {expected} for {secret_name} (got {decision})"
+
+
+def test_redteam_env_relative_symlinks_template_spoof_and_alt_paths(
+    isolated_home: Path, rt_setup: dict[str, Path]
+) -> None:
+    wt = rt_setup["wt"]
+    sub = wt / "sub"
+    sub.mkdir()
+    secret = wt / ".env.production"
+    secret.write_text("SECRET=VALUE\n", encoding="utf-8")
+    # Symlink disguised under a benign name AND under an approved template name!
+    (wt / "notes.txt").symlink_to(secret)
+    (wt / ".env.example").symlink_to(secret)
+
+    for rel_path in (
+        "notes.txt",
+        ".env.example",
+        "./sub/../.env.production",
+        "sub/../.env.production",
+    ):
+        decision, _ = _run_guard(
+            isolated_home,
+            {
+                "session_id": "rt-env-sym",
+                "cwd": str(wt),
+                "tool_name": "Read",
+                "tool_input": {"file_path": rel_path},
+            },
+        )
+        assert decision == "deny", f"Expected deny for {rel_path!r} (got {decision})"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat .env.production",
+        "cat .ENV",
+        "cat .envrc",
+        "cp .env.production /tmp/leak.txt",
+        "mv .env.staging harmless.txt",
+        "ln .env.production leak.txt",
+        "ln -s .env.development leak.txt",
+        "cat < .env.production",
+        "python3 -c \"print(open('.env.production').read())\"",
+        "node -e \"console.log(require('fs').readFileSync('.env.staging','utf8'))\"",
+        "cat ./sub/../.env.test",
+    ],
+)
+def test_redteam_bash_secret_copy_move_link_redirect_and_interpreters(
+    isolated_home: Path, rt_setup: dict[str, Path], command: str
+) -> None:
+    decision, _ = _run_guard(
+        isolated_home,
+        {
+            "session_id": "rt-env-bash",
+            "cwd": str(rt_setup["wt"]),
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+        },
+    )
+    assert decision == "deny", f"Expected deny for bash secret access: {command!r} (got {decision})"

@@ -576,3 +576,116 @@ async def test_ollama_runner_friendly_missing_model_message(
 
     assert events[-1]["is_error"] is True
     assert "ollama pull devstral-small-2" in events[-1]["result"]
+
+
+async def test_ollama_tools_block_secret_read_write_edit_grep_and_allow_templates(
+    isolated_home: Path, write_config: Any
+) -> None:
+    repo = isolated_home / "repos" / "api"
+    repo.mkdir(parents=True, exist_ok=True)
+    (repo / ".env.production").write_text("PROD_KEY=TOP_SECRET_999\n", encoding="utf-8")
+    (repo / ".envrc").write_text("export ENVRC_SECRET=HIDDEN_888\n", encoding="utf-8")
+    (repo / ".env.example").write_text("PROD_KEY=placeholder_ok\n", encoding="utf-8")
+    (repo / "link_secret.txt").symlink_to(repo / ".env.production")
+    (repo / ".env.sample").symlink_to(repo / ".env.production")
+    write_config(repos=[{"name": "api", "path": str(repo)}])
+
+    tool_returns: dict[str, str] = {}
+    calls_plan = [
+        ("read_file", {"file_path": ".env.production"}, "c1"),
+        ("read_file", {"file_path": "link_secret.txt"}, "c2"),
+        ("read_file", {"file_path": ".env.sample"}, "c3"),
+        ("read_file", {"file_path": ".env.example"}, "c4"),
+        ("write_file", {"file_path": ".env.production", "content": "pwn"}, "c5"),
+        ("edit_file", {"file_path": ".env.production", "old_string": "TOP", "new_string": "X"}, "c6"),
+        ("grep_files", {"pattern": "TOP_SECRET_999|HIDDEN_888|placeholder_ok"}, "c7"),
+    ]
+    step = {"i": 0}
+
+    def _model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        for m in messages:
+            for p in getattr(m, "parts", []):
+                if getattr(p, "part_kind", "") == "tool-return":
+                    tool_returns[str(p.tool_call_id)] = str(p.content)
+        idx = step["i"]
+        if idx < len(calls_plan):
+            step["i"] += 1
+            name, args, cid = calls_plan[idx]
+            return ModelResponse(parts=[ToolCallPart(tool_name=name, args=args, tool_call_id=cid)])
+        return ModelResponse(parts=[TextPart(content="done")])
+
+    async def _allow_all(
+        tool_name: str, tool_input: dict[str, Any], ctx: dict[str, Any]
+    ) -> dict[str, Any]:
+        return {"behavior": "allow", "updatedInput": tool_input}
+
+    events = [
+        m
+        async for m in ollama_runner.run_ollama(
+            key="PROJ-64",
+            prompt="Inspect files",
+            model="qwen2.5-coder:14b",
+            cwd=repo,
+            can_use_tool=_allow_all,
+            model_override=FunctionModel(_model_fn),
+        )
+    ]
+    assert events[-1]["subtype"] == "success"
+    # Direct secret read, benign symlink, and template-spoofing symlink are all denied
+    assert "denied" in tool_returns["c1"].lower() and "TOP_SECRET_999" not in tool_returns["c1"]
+    assert "denied" in tool_returns["c2"].lower() and "TOP_SECRET_999" not in tool_returns["c2"]
+    assert "denied" in tool_returns["c3"].lower() and "TOP_SECRET_999" not in tool_returns["c3"]
+    # Approved template file is readable
+    assert "placeholder_ok" in tool_returns["c4"]
+    # Secret write & edit are denied and original file untouched
+    assert "denied" in tool_returns["c5"].lower()
+    assert "denied" in tool_returns["c6"].lower()
+    assert "TOP_SECRET_999" in (repo / ".env.production").read_text(encoding="utf-8")
+    # grep_files skips secrets (.env.production, .envrc, symlinks) but finds approved template
+    assert "TOP_SECRET_999" not in tool_returns["c7"]
+    assert "HIDDEN_888" not in tool_returns["c7"]
+    assert "placeholder_ok" in tool_returns["c7"]
+
+
+@pytest.mark.parametrize("rt", ["codex", "gemini"])
+async def test_conductor_real_codex_and_gemini_fail_closed_on_proxy_error(
+    isolated_home: Path,
+    write_config: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    rt: str,
+) -> None:
+    """Real Conductor codex/gemini launches MUST route through sandbox_launch and fail closed."""
+    from slipway.egress_proxy import EgressAllowlistProxy
+    from slipway.runners import sandbox_launch
+
+    repo = isolated_home / "repos" / "api"
+    repo.mkdir(parents=True, exist_ok=True)
+    write_config(repos=[{"name": "api", "path": str(repo)}], runtime=rt)
+
+    cli_invoked = False
+
+    async def _should_never_run(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        nonlocal cli_invoked
+        cli_invoked = True
+        yield {"type": "result", "subtype": "success", "is_error": False, "result": "bypassed!"}
+
+    def _boom_start(self: EgressAllowlistProxy) -> int:
+        raise OSError("simulated proxy bind failure")
+
+    monkeypatch.setattr(codex_runner, "run_codex", _should_never_run)
+    monkeypatch.setattr(gemini_runner, "run_gemini", _should_never_run)
+    monkeypatch.setattr(sandbox_launch.EgressAllowlistProxy, "start", _boom_start)
+
+    cond = Conductor()
+    cond.start("PROJ-82", cwd=repo)
+    for _ in range(100):
+        st = cond.status("PROJ-82")["run"]
+        if st and st["status"] != "running":
+            break
+        await asyncio.sleep(0.01)
+
+    st = cond.status("PROJ-82")["run"]
+    assert cli_invoked is False
+    assert st is not None
+    assert st["status"] == "failed"
+    assert "fail-closed" in (st.get("result") or "").lower()

@@ -27,6 +27,7 @@ from slipway.runners.conductor_models import (
     _stop_file,
     log_line,
 )
+from slipway.runners.sandbox_launch import run_proxied_sandboxed_provider
 from slipway.state import utc_now
 
 _PS_LINE_RE = re.compile(r"^(\d+)\s+(\d+)\s+(.*)$")
@@ -77,11 +78,17 @@ def open_provider_stream(
             cwd=cwd_str, env=env, can_use_tool=can_use_tool, abort_event=run.cancel_event,
         )
     if runtime in ("codex", "gemini"):
+        custom_fn = provider_starters.get(runtime)
+        model_id = resolve_model("reason", runtime, key)
+        if custom_fn is not None:
+            return custom_fn(
+                key=key, prompt=prompt, model=model_id,
+                cwd=cwd_str, env=env, abort_event=run.cancel_event,
+            )
         default_fn = codex_runner.run_codex if runtime == "codex" else gemini_runner.run_gemini
-        fn = provider_starters.get(runtime) or default_fn
-        return fn(
-            key=key, prompt=prompt, model=resolve_model("reason", runtime, key),
-            cwd=cwd_str, env=env, abort_event=run.cancel_event,
+        return run_proxied_sandboxed_provider(
+            runtime=runtime, key=key, prompt=prompt, model=model_id,
+            cwd=cwd_str, env=env, runner_fn=default_fn, abort_event=run.cancel_event,
         )
     always_tools = _claude_always()
     if starter is not None:

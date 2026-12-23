@@ -84,12 +84,12 @@ def check_bash(cmd: str, cwd: str, slipway: bool) -> None:
             if not is_allowed_host(url_auth):
                 escalate(slipway, f"network call to non-allowlisted host {_normalize_host(url_auth) or url_auth}")
     secret_read = (
-        r"\b(?:cat|less|head|tail|more|cp|base64|grep|sed|awk|source)\b[^|;&]*?"
-        r"((?:\S*/)?(?:\.(?:env|npmrc)(?:\.[\w.-]+)?|\.envrc)|~/\.(?:aws|ssh)/\S*)(?=[\s'\"]|$)"
+        r"(?:\b(?:cat|less|head|tail|more|cp|mv|ln|base64|grep|sed|awk|source|strings|xxd|od|hexdump|nl|tac|rev|sort|uniq|tar|zip|gzip|python3?|node|perl|ruby)\b[^|;&]*?|<\s*)"
+        r"((?:\S*/)?(?:\.(?:env|npmrc)(?:\.[\w.-]+)?|\.envrc)|(?:~|\$HOME)/\.(?:aws|ssh)/\S*)(?=[\s'\"]|$)"
     )
-    for path in re.findall(secret_read, cmd):
+    for path in re.findall(secret_read, cmd, re.IGNORECASE):
         if not is_tracked_env(path, cwd):
-            escalate(slipway, f"reading a secrets file ({path})")
+            escalate(slipway, f"reading or copying a secrets file ({path})")
     wcmd = HARMLESS_REDIRECT.sub(" ", cmd)  # "2>&1" or ">/dev/null" is not a write to a guarded file
     if BASH_WRITE.search(wcmd) and HUMAN_ONLY.search(wcmd):
         decide("deny", "shell write to an approvals or review-comments file: only you write those, in Slipway")
@@ -144,7 +144,9 @@ def run_main() -> None:
         check_bash(tin.get("command", ""), cwd, slipway)
     elif tool in ("Edit", "Write", "MultiEdit", "NotebookEdit", "Read"):
         path = tin.get("file_path") or tin.get("notebook_path") or ""
-        check_file(tool, os.path.abspath(os.path.expanduser(path)), slipway or in_slipway(path))
+        raw_p = os.path.expanduser(path)
+        abs_p = os.path.abspath(raw_p if os.path.isabs(raw_p) else os.path.join(cwd, raw_p))
+        check_file(tool, abs_p, slipway or in_slipway(abs_p))
     elif tool.startswith(("mcp__atlassian__", "mcp__cursor__")):
         check_atlassian(tool, tin)
     allow()

@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from slipway.egress_policy import (
     PROVIDER_ALLOWED_HOSTS,
+    EgressProxyError,
     is_allowed_host,
     is_forbidden_ip,
     is_ip_literal,
@@ -28,6 +29,7 @@ from slipway.egress_policy import (
 __all__ = [
     "PROVIDER_ALLOWED_HOSTS",
     "EgressAllowlistProxy",
+    "EgressProxyError",
     "is_allowed_host",
     "is_forbidden_ip",
     "is_ip_literal",
@@ -73,7 +75,9 @@ class EgressAllowlistProxy:
         allow_loopback_upstream: bool = False,
         allowed_ports: tuple[int, ...] = (80, 443),
     ) -> None:
-        self.allowed_hosts = tuple(allowed_hosts)
+        self.allowed_hosts = tuple(h for h in allowed_hosts if isinstance(h, str) and h.strip())
+        if not self.allowed_hosts:
+            raise EgressProxyError("EgressAllowlistProxy requires a non-empty allowed_hosts list")
         self.allow_loopback_upstream = allow_loopback_upstream
         self.allowed_ports = tuple(allowed_ports)
         self.port: int = 0
@@ -81,6 +85,7 @@ class EgressAllowlistProxy:
         self._server: asyncio.AbstractServer | None = None
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
+        self._start_error: BaseException | None = None
         self._stop_event: asyncio.Event | None = None
 
     def proxy_env(self) -> dict[str, str]:
@@ -102,7 +107,8 @@ class EgressAllowlistProxy:
         self._thread = threading.Thread(target=self._run_loop, name="slipway-egress-proxy", daemon=True)
         self._thread.start()
         if not self._ready.wait(timeout=5.0) or self.port == 0:
-            raise RuntimeError("Failed to start Slipway egress allowlist proxy")
+            err = self._start_error
+            raise EgressProxyError(f"Failed to start Slipway egress allowlist proxy: {err or 'timeout'}")
         return self.port
 
     def stop(self) -> None:
@@ -131,8 +137,13 @@ class EgressAllowlistProxy:
 
     async def _serve(self) -> None:
         self._stop_event = asyncio.Event()
-        self._server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
-        self.port = int(self._server.sockets[0].getsockname()[1])
+        try:
+            self._server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
+            self.port = int(self._server.sockets[0].getsockname()[1])
+        except BaseException as exc:  # noqa: BLE001
+            self._start_error = exc
+            self._ready.set()
+            return
         self._ready.set()
         await self._stop_event.wait()
         self._server.close()
@@ -155,7 +166,17 @@ class EgressAllowlistProxy:
 
         method, target, version = parts[0].upper(), parts[1], parts[2]
         if method == "CONNECT":
+            if "@" in target:
+                _send_error(writer, "403 Forbidden", "Userinfo not permitted in CONNECT target")
+                return await self._close_writer(writer)
             host, port = parse_host_port(target, 443)
+            norm_target = normalize_host(host)
+            for h in lines[1:]:
+                if h.lower().startswith("host:"):
+                    hdr_host = normalize_host(h.split(":", 1)[1].strip())
+                    if hdr_host and hdr_host != norm_target:
+                        _send_error(writer, "403 Forbidden", "Host header mismatch")
+                        return await self._close_writer(writer)
             return await self._handle_tunnel(reader, writer, host, port, connect_reply=True)
 
         parsed = urlsplit(target)
@@ -165,6 +186,13 @@ class EgressAllowlistProxy:
 
         host = parsed.hostname or ""
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        req_host = normalize_host(parsed.netloc)
+        for h in lines[1:]:
+            if h.lower().startswith("host:"):
+                hdr_host = normalize_host(h.split(":", 1)[1].strip())
+                if hdr_host and hdr_host != req_host:
+                    _send_error(writer, "403 Forbidden", "Host header mismatch")
+                    return await self._close_writer(writer)
         if not is_allowed_host(parsed.netloc, self.allowed_hosts) or port not in self.allowed_ports:
             _send_error(writer, "403 Forbidden", f"Blocked by Slipway egress allowlist: {normalize_host(parsed.netloc)}")
             return await self._close_writer(writer)

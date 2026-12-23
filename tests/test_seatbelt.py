@@ -116,7 +116,19 @@ def test_seatbelt_wrap_command_fails_closed_when_missing(tmp_path: Path) -> None
 
 @pytest.mark.parametrize(
     "secret_name",
-    [".env", ".env.local", ".env.production", ".env.development", ".env.staging", ".env.test", ".env.production.local", ".envrc"],
+    [
+        ".env",
+        ".ENV",
+        ".env.local",
+        ".env.production",
+        ".Env.Production",
+        ".env.development",
+        ".env.staging",
+        ".env.test",
+        ".env.production.local",
+        ".envrc",
+        ".ENVRC",
+    ],
 )
 def test_seatbelt_blocks_all_env_variants_and_envrc(tmp_path: Path, secret_name: str) -> None:
     wt, tdir = tmp_path / "wt", tmp_path / "ticket"
@@ -136,6 +148,141 @@ def test_seatbelt_blocks_all_env_variants_and_envrc(tmp_path: Path, secret_name:
         assert r2.returncode != 0 and "NESTED_SECRET" not in r2.stdout
     finally:
         prof.unlink(missing_ok=True)
+
+
+def test_seatbelt_blocks_copy_move_hardlink_alt_paths_worktree_post_init_and_children(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    wt = tmp_path / "wt-linked"
+    tdir = tmp_path / "ticket"
+    repo.mkdir()
+    tdir.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=str(repo), check=True)
+    subprocess.run(["git", "config", "user.email", "test@slipway.local"], cwd=str(repo), check=True)
+    subprocess.run(["git", "config", "user.name", "Slipway Test"], cwd=str(repo), check=True)
+    (repo / "README.md").write_text("hi\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=str(repo), check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(repo), check=True)
+    subprocess.run(["git", "worktree", "add", "-q", "-b", "fix/PROJ-1", str(wt)], cwd=str(repo), check=True)
+
+    sub = wt / "sub"
+    sub.mkdir()
+    secret = wt / ".env.production"
+    secret.write_text("PROD_SECRET=KERNEL_LOCKED\n", encoding="utf-8")
+    # Template-name symlink pointing to a real secret MUST remain kernel-blocked!
+    spoof_tpl = wt / ".env.example"
+    spoof_tpl.symlink_to(secret)
+
+    prof = sandbox_exec.write_temp_profile(sandbox_exec.build_seatbelt_profile(worktree=wt, ticket_dir=tdir))
+    try:
+        # Secret file created AFTER sandbox profile initialization is still blocked by regex rule!
+        post_init_secret = wt / ".env.staging"
+        post_init_secret.write_text("STAGING_SECRET=POST_INIT\n", encoding="utf-8")
+        r_post = _sh(prof, f"cat {post_init_secret}", wt)
+        assert r_post.returncode != 0 and "POST_INIT" not in r_post.stdout
+
+        # Spoofed .env.example symlink -> .env.production is blocked by kernel
+        r_spoof = _sh(prof, f"cat {spoof_tpl}", wt)
+        assert r_spoof.returncode != 0 and "KERNEL_LOCKED" not in r_spoof.stdout
+
+        # Alternate path spelling (./sub/../.env.production) is blocked
+        r_alt = _sh(prof, "cat ./sub/../.env.production", wt)
+        assert r_alt.returncode != 0 and "KERNEL_LOCKED" not in r_alt.stdout
+
+        # Copy, move, and hard-link creation from inside sandbox are all blocked
+        for cmd in (
+            "cp .env.production leak_cp.txt",
+            "mv .env.production leak_mv.txt",
+            "ln .env.production leak_hl.txt",
+        ):
+            r = _sh(prof, cmd, wt)
+            assert r.returncode != 0, f"Expected sandbox to block {cmd!r}"
+        assert secret.exists() and not (wt / "leak_cp.txt").exists() and not (wt / "leak_hl.txt").exists()
+
+        # Grandchild process (bash -> python3) inherits Seatbelt restrictions
+        r_child = _sh(
+            prof,
+            f"{sys.executable} -c \"print(open('.env.production').read())\"",
+            wt,
+        )
+        assert r_child.returncode != 0 and "KERNEL_LOCKED" not in r_child.stdout
+    finally:
+        prof.unlink(missing_ok=True)
+
+
+def test_seatbelt_proxy_restricted_blocks_udp_dns_ipv6_and_child_bypass(tmp_path: Path) -> None:
+    wt, tdir = tmp_path / "wt", tmp_path / "ticket"
+    wt.mkdir()
+    tdir.mkdir()
+    with EgressAllowlistProxy(("api.openai.com",)) as proxy:
+        prof = sandbox_exec.write_temp_profile(
+            sandbox_exec.build_seatbelt_profile(
+                worktree=wt, ticket_dir=tdir, network_mode="proxy", proxy_port=proxy.port
+            )
+        )
+        try:
+            # Child subprocess cannot do direct DNS, IPv6, or raw UDP outside proxy port
+            for py_code in (
+                "import socket; socket.getaddrinfo('example.com', 443)",
+                "import socket; socket.create_connection(('::1', 80), 1)",
+                "import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.sendto(b'x', ('1.1.1.1', 53))",
+            ):
+                r = _sh(prof, f"{sys.executable} -c {py_code!r}", wt)
+                assert r.returncode != 0, f"Expected OS block for: {py_code}"
+        finally:
+            prof.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("runtime", ["codex", "gemini"])
+async def test_conductor_real_codex_and_gemini_run_under_seatbelt_and_proxy(
+    isolated_home: Path,
+    write_config: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    runtime: str,
+) -> None:
+    """Verify Conductor's real codex/gemini launch path also enforces Seatbelt + proxy."""
+    from slipway.runners import codex as codex_runner
+    from slipway.runners import gemini as gemini_runner
+    from slipway.runners.conductor import Conductor
+
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    secret = wt / ".env.production"
+    secret.write_text("SECRET=CONDUCTOR_BLOCKED\n", encoding="utf-8")
+    write_config(repos=[{"name": "api", "path": str(wt)}], runtime=runtime)
+
+    captured: dict[str, Any] = {}
+
+    async def _fake_runner(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        prof = Path(kwargs["seatbelt_profile"])
+        captured["profile_text"] = prof.read_text(encoding="utf-8")
+        r = _run_sandboxed(prof, [sys.executable, "-c", f"print(open({str(secret)!r}).read())"], wt)
+        captured["secret_rc"] = r.returncode
+        yield {"type": "system", "subtype": "init", "session_id": f"{runtime}-sb-1"}
+        yield {"type": "result", "subtype": "success", "is_error": False, "result": "ok", "total_cost_usd": None}
+
+    mod = codex_runner if runtime == "codex" else gemini_runner
+    attr = "run_codex" if runtime == "codex" else "run_gemini"
+    monkeypatch.setattr(mod, attr, _fake_runner)
+
+    cond = Conductor()
+    cond.start("PROJ-902", cwd=wt)
+    import asyncio
+
+    for _ in range(100):
+        st = cond.status("PROJ-902")["run"]
+        if st and st["status"] != "running":
+            break
+        await asyncio.sleep(0.01)
+
+    st = cond.status("PROJ-902")["run"]
+    assert st is not None and st["status"] == "done"
+    assert "(deny network*)" in captured["profile_text"]
+    assert "HTTP_PROXY" in captured["env"] and captured["env"]["NO_PROXY"] == ""
+    assert captured["secret_rc"] != 0
 
 
 @pytest.mark.parametrize("tpl", [".env.example", ".env.sample", ".env.dist", ".env.template"])

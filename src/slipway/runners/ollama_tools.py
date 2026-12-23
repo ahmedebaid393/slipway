@@ -18,6 +18,7 @@ from slipway.runners.ollama_guard import (
     _append_ndjson,
     _authorize_tool,
     _resolve_path,
+    is_secret_path,
 )
 from slipway.sandbox_exec import (
     SandboxUnavailableError,
@@ -51,6 +52,8 @@ def _build_ollama_agent(model_obj: Any) -> Agent[OllamaDeps, str]:
     ) -> str:
         """Read lines from a file on disk."""
         resolved = str(_resolve_path(ctx.deps.cwd, file_path))
+        if is_secret_path(resolved):
+            return f"ERROR: reading secret file is denied: {file_path}"
         ok, _, err = await _authorize_tool(ctx.deps, "Read", {"file_path": resolved})
         _append_ndjson(
             ctx.deps.transcript_path,
@@ -71,6 +74,8 @@ def _build_ollama_agent(model_obj: Any) -> Agent[OllamaDeps, str]:
     async def write_file(ctx: RunContext[OllamaDeps], file_path: str, content: str) -> str:
         """Write full text content to a file, creating parent directories if needed."""
         resolved = str(_resolve_path(ctx.deps.cwd, file_path))
+        if is_secret_path(resolved):
+            return f"ERROR: modifying secret file is denied: {file_path}"
         ok, _, err = await _authorize_tool(
             ctx.deps, "Write", {"file_path": resolved, "content": content}
         )
@@ -94,6 +99,8 @@ def _build_ollama_agent(model_obj: Any) -> Agent[OllamaDeps, str]:
     ) -> str:
         """Replace an exact substring in an existing file."""
         resolved = str(_resolve_path(ctx.deps.cwd, file_path))
+        if is_secret_path(resolved):
+            return f"ERROR: modifying secret file is denied: {file_path}"
         ok, _, err = await _authorize_tool(
             ctx.deps,
             "Edit",
@@ -159,6 +166,8 @@ def _build_ollama_agent(model_obj: Any) -> Agent[OllamaDeps, str]:
             dirnames[:] = [d for d in sorted(dirnames) if d not in skip]
             for fn in sorted(filenames):
                 full = Path(dirpath) / fn
+                if is_secret_path(full):
+                    continue
                 try:
                     if full.stat().st_size > 256_000:
                         continue
@@ -190,7 +199,7 @@ def _build_ollama_agent(model_obj: Any) -> Agent[OllamaDeps, str]:
             profile_text = build_seatbelt_profile(
                 worktree=ctx.deps.cwd,
                 ticket_dir=tdir,
-                allow_network=False,
+                network_mode="disabled",
             )
             profile_path = write_temp_profile(profile_text)
             argv = wrap_command(["/bin/bash", "-c", command], profile_path)

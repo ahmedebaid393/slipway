@@ -2,17 +2,16 @@
 
 Provides real OS-level filesystem and network isolation for execution paths that
 do not have their own built-in Seatbelt wrapper (Ollama's ``run_shell`` tool, plus
-OpenAI Codex and Google Gemini headless subprocess runs).
+OpenAI Codex and Google Gemini conductor and headless subprocess runs).
 
-Network modes:
-- **Disabled** (default: ``allow_network=False, proxy_port=None``): denies all
-  outbound and inbound network access (TCP/UDP/DNS/IPv4/IPv6/raw sockets).
-- **Proxy-restricted** (``proxy_port=<int>``): denies all network access EXCEPT
-  TCP connections to the parent process's local allowlist proxy on
-  ``127.0.0.1:<proxy_port>``. Sandboxed processes cannot bypass DNS, redirect,
-  or IP checks via Python sockets, Node, or raw sockets.
-- **Unrestricted** (``allow_network=True`` and ``proxy_port=None``): explicit
-  opt-in only; adds no Seatbelt network restrictions.
+Network modes (fail-closed by default):
+- ``"disabled"`` (default): emits ``(deny network*)``, blocking all TCP, UDP,
+  DNS, IPv4, IPv6, and raw sockets.
+- ``"proxy"``: requires a valid ``proxy_port`` (1..65535); emits ``(deny network*)``
+  plus ``(allow network-outbound (remote ip "localhost:<proxy_port>"))`` so child
+  processes can only reach Slipway's parent allowlist proxy.
+- ``"unrestricted"``: requires explicit ``allow_unrestricted_network=True`` opt-in;
+  cannot be reached accidentally.
 """
 
 from __future__ import annotations
@@ -23,11 +22,13 @@ import sys
 import tempfile
 from collections.abc import Iterable, Sequence
 from pathlib import Path
+from typing import Literal
 
 from slipway import SlipwayError
 from slipway.config import home_dir, slipway_dir
 
 SANDBOX_EXEC_PATH = "/usr/bin/sandbox-exec"
+NetworkMode = Literal["disabled", "proxy", "unrestricted"]
 
 HUMAN_ONLY_TICKET_FILES: tuple[str, ...] = (
     "state.json",
@@ -49,6 +50,12 @@ APPROVED_ENV_TEMPLATES: tuple[str, ...] = (
 
 _SECRET_SUBPATHS: tuple[str, ...] = (".ssh", ".aws")
 _SECRET_FILES: tuple[str, ...] = (".npmrc",)
+
+_ENV_SECRET_REGEX = r'/\.([Ee][Nn][Vv]([Rr][Cc]|\.[^/]*)?)$'
+_ENV_TEMPLATE_REGEX = (
+    r'/\.[Ee][Nn][Vv]\.'
+    r'([Ee][Xx][Aa][Mm][Pp][Ll][Ee]|[Ss][Aa][Mm][Pp][Ll][Ee]|[Dd][Ii][Ss][Tt]|[Tt][Ee][Mm][Pp][Ll][Aa][Tt][Ee])$'
+)
 
 
 class SandboxUnavailableError(SlipwayError):
@@ -86,7 +93,7 @@ def resolve_sandbox_exec(bin_path: str = SANDBOX_EXEC_PATH) -> str:
 
 
 def _append_secret_rules(lines: list[str], home: Path) -> None:
-    """Append kernel-enforced secret read denials (symlinks resolve to target in Seatbelt)."""
+    """Append kernel-enforced secret read/move/link denials (symlinks resolve to target)."""
     ui_token = slipway_dir() / ".ui-token"
     for variant in _path_variants(ui_token):
         lines.append(f'(deny file-read* (literal "{_sbpl_escape(variant)}"))')
@@ -99,14 +106,53 @@ def _append_secret_rules(lines: list[str], home: Path) -> None:
         for variant in _path_variants(home / rel_file):
             lines.append(f'(deny file-read* (literal "{_sbpl_escape(variant)}"))')
 
-    # Deny reading ALL .env, .env.* variants (.env.production, .env.development,
-    # .env.staging, .env.test, .env.local, nested dirs, symlinks) and .envrc.
-    # Last matching rule wins in SBPL: re-allow only explicitly approved templates.
-    lines.append(r'(deny file-read* (regex #"/\.[Ee][Nn][Vv]([Rr][Cc]|\.[^/]*)?$"))')
-    lines.append(
-        r'(allow file-read* (regex #"/\.[Ee][Nn][Vv]\.'
-        r'([Ee][Xx][Aa][Mm][Pp][Ll][Ee]|[Ss][Aa][Mm][Pp][Ll][Ee]|[Dd][Ii][Ss][Tt]|[Tt][Ee][Mm][Pp][Ll][Aa][Tt][Ee])$"))'
-    )
+    # Deny reading AND renaming/linking/modifying ALL .env, .env.* variants and .envrc.
+    # Last matching rule wins in SBPL: re-allow reads only for explicitly approved templates.
+    lines.append(f'(deny file-read* (regex #"{_ENV_SECRET_REGEX}"))')
+    lines.append(f'(deny file-write* (regex #"{_ENV_SECRET_REGEX}"))')
+    lines.append(f'(allow file-read* (regex #"{_ENV_TEMPLATE_REGEX}"))')
+
+
+def _append_network_rules(
+    lines: list[str],
+    *,
+    network_mode: NetworkMode,
+    proxy_port: int | None,
+    allow_network: bool,
+    allow_loopback: bool,
+    allow_unrestricted_network: bool,
+) -> None:
+    """Append fail-closed SBPL network rules; unrestricted requires explicit opt-in."""
+    effective_mode = network_mode
+    if proxy_port is not None and effective_mode == "disabled":
+        effective_mode = "proxy"
+    elif allow_network and effective_mode == "disabled":
+        effective_mode = "unrestricted"
+
+    if effective_mode == "proxy":
+        if proxy_port is None or not isinstance(proxy_port, int) or isinstance(proxy_port, bool):
+            raise SandboxUnavailableError("Proxy-restricted sandbox requires a valid integer proxy_port")
+        if not (1 <= proxy_port <= 65535):
+            raise SandboxUnavailableError(f"Invalid egress proxy port: {proxy_port}")
+        lines.append("; Proxy-restricted egress: block all direct TCP/UDP/DNS/IPv4/IPv6/raw sockets.")
+        lines.append("(deny network*)")
+        lines.append(f'(allow network-outbound (remote ip "localhost:{proxy_port}"))')
+        return
+
+    if effective_mode == "unrestricted":
+        if not allow_unrestricted_network:
+            raise SandboxUnavailableError(
+                "Unrestricted Seatbelt networking requires explicit allow_unrestricted_network=True opt-in"
+            )
+        lines.append("; EXPLICIT OPT-IN: unrestricted network access enabled by caller.")
+        return
+
+    if effective_mode != "disabled":
+        raise SandboxUnavailableError(f"Unknown Seatbelt network_mode: {effective_mode!r}")
+
+    lines.append("(deny network*)")
+    if allow_loopback:
+        lines.append('(allow network-outbound (remote ip "localhost:*"))')
 
 
 def build_seatbelt_profile(
@@ -115,8 +161,10 @@ def build_seatbelt_profile(
     ticket_dir: str | Path | None = None,
     repo_gits: Iterable[str | Path] = (),
     extra_write_paths: Iterable[str | Path] = (),
+    network_mode: NetworkMode = "disabled",
     allow_network: bool = False,
     allow_loopback: bool = False,
+    allow_unrestricted_network: bool = False,
     proxy_port: int | None = None,
 ) -> str:
     """Build a macOS SBPL profile restricting filesystem writes, secret reads, and network."""
@@ -145,7 +193,6 @@ def build_seatbelt_profile(
                 seen_writes.add(variant)
                 lines.append(f'(allow file-write* (subpath "{_sbpl_escape(variant)}"))')
 
-    # Last matching rule wins in SBPL: protect human-only files inside ticket_dir.
     if ticket_dir is not None:
         for rel in HUMAN_ONLY_TICKET_FILES:
             target = Path(ticket_dir) / rel
@@ -158,22 +205,17 @@ def build_seatbelt_profile(
 
     _append_secret_rules(lines, home_dir())
 
-    # Global STOP switch cannot be removed or modified by any sandboxed process.
     for variant in _path_variants(slipway_dir() / "STOP"):
         lines.append(f'(deny file-write* (literal "{_sbpl_escape(variant)}"))')
 
-    if proxy_port is not None:
-        port = int(proxy_port)
-        if not (1 <= port <= 65535):
-            raise SandboxUnavailableError(f"Invalid egress proxy port: {proxy_port}")
-        lines.append("; Proxy-restricted egress: block all direct network (TCP/UDP/DNS/IPv4/IPv6/raw).")
-        lines.append("(deny network*)")
-        lines.append(f'(allow network-outbound (remote ip "localhost:{port}"))')
-    elif not allow_network:
-        lines.append("(deny network*)")
-        if allow_loopback:
-            lines.append('(allow network-outbound (remote ip "localhost:*"))')
-
+    _append_network_rules(
+        lines,
+        network_mode=network_mode,
+        proxy_port=proxy_port,
+        allow_network=allow_network,
+        allow_loopback=allow_loopback,
+        allow_unrestricted_network=allow_unrestricted_network,
+    )
     return "\n".join(lines) + "\n"
 
 

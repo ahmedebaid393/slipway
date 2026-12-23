@@ -2,16 +2,16 @@
 
 [← Back to README](../README.md) · [Guard & Sandbox Details](../hooks/README.md)
 
-This document defines Slipway's threat model, protected assets, trust boundaries, per-provider enforcement matrix, and explicit limitations.
+This document defines Slipway's threat model, protected assets, enforcement boundaries (explicitly separating **OS-level guarantees** from **provider sandboxes**, **application guard hooks**, and **CLI controls**), per-provider enforcement matrix, known limitations, and manual macOS release verification procedure.
 
 ---
 
 ## 1. Threat Model
 
 ### Protected Assets
-- **Human-only gate state:** `~/.slipway/<KEY>/approvals.json`, `override.json`, `run.lock`, `STOP`, `sessions.json`, `review/`, and `~/.slipway/STOP`.
+- **Human-only gate state:** `~/.slipway/<KEY>/approvals.json`, `override.json`, `run.lock`, `STOP`, `sessions.json`, `review/`, and global `~/.slipway/STOP`.
 - **Console credentials:** `~/.slipway/.ui-token` and write endpoints on `127.0.0.1:4370`.
-- **Developer secrets:** `~/.ssh/`, `~/.aws/`, `~/.npmrc`, `.env*` files, and macOS Keychain gateway keys.
+- **Developer secrets:** `~/.ssh/`, `~/.aws/`, `~/.npmrc`, `.env`, `.env.*` variants (`.env.local`, `.env.production`, `.env.development`, `.env.staging`, `.env.test`, nested dirs, case variants, symlinks), `.envrc`, and macOS Keychain gateway keys.
 - **Repository & release integrity:** Primary repo checkouts, protected target branches (`main`, `master`, `branches.targets`), CI workflows (`.github/`), `hooks/`, `settings/`, and `~/.claude/slipway.json`.
 - **External tracker & PR integrity:** Primary business tickets (Jira issues / GitHub Issues), PR approvals, and review-thread resolution.
 
@@ -24,40 +24,80 @@ Slipway treats all external text processed by agents as **potentially adversaria
 
 ---
 
-## 2. Trust Boundaries & Defense-in-Depth
+## 2. Control Layers (OS vs. Provider vs. Guard vs. CLI)
 
-1. **Primary Boundary — OS-Level Sandboxing (Kernel Enforced):**
-   - Textual shell parsing alone can **never** guarantee complete containment because shell syntax is context-dependent (quoting, nested interpreters, command substitution, symlinks, child processes).
-   - macOS Seatbelt (`/usr/bin/sandbox-exec`) enforces hard kernel-level write allowlists and secret read denials regardless of command syntax.
-   - If Seatbelt initialization fails or `/usr/bin/sandbox-exec` is unavailable, execution **fails closed** (`SandboxUnavailableError`) instead of running unsandboxed.
-2. **Secondary Boundary — Deterministic Policy Hook (`hooks/slipway-guard.py`):**
-   - Stdlib-only Python `PreToolUse` hook (`python3 -I`) enforcing workflow rules: read-only tracker constraints, no force-push, no `gh pr merge` outside `slipway merge`, single-owner `run.lock`, round limits, and human-only file protection.
-   - Audit-logged to `~/.slipway/guard.log` (5 MB rotation, surfaced in the console Policy panel) without recording secret values.
-3. **Human Governance Layer:**
-   - SHA-256-bound approval gates (`approvals.json`), `STOP` kill switches (per-ticket and global), exclusive locks, and independent teammate PR review before merging.
+Slipway intentionally separates **kernel-enforced OS controls** from **application-level controls**:
+
+1. **OS-Level Sandbox (macOS Seatbelt — `/usr/bin/sandbox-exec`, Kernel Enforced):**
+   - Implemented in [sandbox_exec.py](../src/slipway/sandbox_exec.py) for `ollama` (`run_shell`) and for `codex`/`gemini` (both Conductor and headless runs via [sandbox_launch.py](../src/slipway/runners/sandbox_launch.py)).
+   - Enforces kernel-level default-deny writes (`(deny file-write*)` with explicit allowlisted subpaths), kernel-level denials on human-only ticket files and `~/.slipway/STOP`, kernel-level read & write/rename/link denials on `.env*`/`.envrc`/`.npmrc`/`.ui-token`/`~/.ssh`/`~/.aws`, and kernel-level `(deny network*)`.
+   - Inherited automatically by all child and grandchild subprocesses regardless of shell quoting, interpreters (`python3`, `node`, `bash`), or alternate path spellings.
+2. **Parent-Process Egress Allowlist Proxy (`EgressAllowlistProxy`, OS + Parent-Process Enforced):**
+   - Implemented in [egress_proxy.py](../src/slipway/egress_proxy.py) and [egress_policy.py](../src/slipway/egress_policy.py).
+   - Runs in the parent Slipway process bound strictly to `127.0.0.1:<ephemeral-port>`. Seatbelt emits `(deny network*)` with a single exception `(allow network-outbound (remote ip "localhost:<port>"))`, blocking all direct TCP, UDP, DNS, IPv4, IPv6, and raw sockets from inside the sandbox.
+   - Enforces strict hostname allowlists (exact match for IP/localhost, dot-boundary for domains), port allowlists (`80`/`443`), `Host:` header consistency, rejection of `CONNECT` userinfo, and **all-record DNS validation** blocking loopback, private, link-local, CGNAT (`100.64.0.0/10`), ULA, IPv4-mapped IPv6 (`::ffff:...`), 6to4, Teredo, and alternate IP encodings (octal, hex, decimal, shorthand). If **any** resolved A/AAAA record is prohibited (mixed-record DNS rebinding), the connection is denied (`403 Forbidden`).
+   - Unrestricted Seatbelt networking is **never** a default or fallback — `build_seatbelt_profile` rejects `allow_network=True` or `network_mode="unrestricted"` unless the caller explicitly passes `allow_unrestricted_network=True`.
+3. **Provider-Native Sandboxes (Provider Enforced):**
+   - **Claude Code:** `worktree-sandbox.json` (`failIfUnavailable: true`, Seatbelt managed by Claude CLI).
+   - **Cursor CLI:** per-worktree `.cursor/sandbox.json` (`--sandbox enabled`, Seatbelt managed by Cursor CLI).
+4. **Deterministic Guard Hook (`hooks/slipway-guard.py`, Application Level):**
+   - Stdlib-only Python (`python3 -I`) `PreToolUse` hook enforcing workflow rules (read-only Jira/GitHub Issues, no force-push, no `gh pr merge` outside `slipway merge`, single-owner `run.lock`, round limits, human-only file protection, secret-file protection, hostname allowlisting for `curl`/`wget`).
+   - Defense-in-depth — **not** an OS kernel boundary. Audit-logged to `~/.slipway/guard.log` (5 MB rotation) without recording secret contents.
+5. **CLI & Governance Controls (Application Level):**
+   - Worktree confinement (`_ensure_in_worktrees`), SHA-256-bound human approval gates (`approvals.json`), `STOP` kill switches, exclusive locks, round limits, and `.env*` backup/restore in headless implementer runs.
 
 ---
 
 ## 3. Per-Provider Enforcement Matrix
 
-| Provider | OS Sandbox Layer | Guard Hook (`slipway-guard.py`) | Network Policy |
-|---|---|---|---|
-| **Claude Code** (`claude`) | `worktree-sandbox.json` (Seatbelt, `failIfUnavailable: true`) | Active (`PreToolUse`, `~/.claude/settings.json`) | Allowlisted domains (`github.com`, `api.github.com`, npm, configured Jira/gateway hosts) |
-| **Cursor CLI** (`cursor`) | `.cursor/sandbox.json` (`--sandbox enabled`) | Active (`preToolUse`, `failClosed: true`) | Managed by Cursor sandbox config |
-| **Ollama** (`ollama`) | `sandbox_exec.py` Seatbelt wrapper on `run_shell` (fail-closed) | Active on every tool call (`Read`/`Write`/`Edit`/`Glob`/`Grep`/`Bash`/`AskUserQuestion`) | `(deny network*)` — **all** outbound/inbound TCP, UDP, DNS, IPv4, IPv6, and raw sockets blocked inside `run_shell`; parent Python talks only to configured `ollamaBaseUrl` |
-| **OpenAI Codex** (`codex`) | `sandbox_exec.py` Seatbelt wrapper + `EgressAllowlistProxy` (fail-closed) | Enforced by OS sandbox + egress proxy + caller guard | `(deny network*)` except parent loopback proxy allowing `api.openai.com`, `chatgpt.com`, `auth.openai.com`, `github.com`, `api.github.com` (ports 80/443; private/loopback/SSRF IPs blocked) |
-| **Google Gemini** (`gemini`) | `sandbox_exec.py` Seatbelt wrapper + `EgressAllowlistProxy` (fail-closed) | Enforced by OS sandbox + egress proxy + caller guard | `(deny network*)` except parent loopback proxy allowing `generativelanguage.googleapis.com`, `oauth2.googleapis.com`, `accounts.google.com`, `cloudcode-pa.googleapis.com`, `github.com`, `api.github.com` (ports 80/443; private/loopback/SSRF IPs blocked) |
+| Control Dimension | Claude Code (`claude`) | Cursor CLI (`cursor`) | Ollama (`ollama`) | OpenAI Codex (`codex`) | Google Gemini (`gemini`) |
+|---|---|---|---|---|---|
+| **Filesystem read & write restrictions** | **Provider Seatbelt** (`worktree-sandbox.json`) + **Guard hook** | **Provider Seatbelt** (`.cursor/sandbox.json`) + **Guard hook** | **`run_shell`: OS Seatbelt** (`sandbox_exec.py`, fail-closed). **File tools (`read_file`/`write_file`/`edit_file`/`grep_files`/`list_files`): App-level** (`ollama_guard.py` + `slipway-guard.py`), not OS-wrapped | **OS Seatbelt** (`sandbox_exec.py` via `sandbox_launch.py`) on **both** Conductor and headless runs | **OS Seatbelt** (`sandbox_exec.py` via `sandbox_launch.py`) on **both** Conductor and headless runs |
+| **Network restrictions & proxy** | **Provider Seatbelt** allowlist (`github.com`, `api.github.com`, npm, configured Jira/gateway) + **Guard hook** (`curl`/`wget`) | **Provider Sandbox** network config + **Guard hook** (`curl`/`wget`) | **`run_shell`: OS Seatbelt `(deny network*)`** (blocks all TCP/UDP/DNS/IPv4/IPv6/raw sockets). Parent Python talks only to configured `ollamaBaseUrl` | **OS Seatbelt `(deny network*)`** except parent `EgressAllowlistProxy` allowing `api.openai.com`, `chatgpt.com`, `auth.openai.com`, `github.com`, `api.github.com` (ports 80/443; private/SSRF/DNS-rebind IPs blocked) | **OS Seatbelt `(deny network*)`** except parent `EgressAllowlistProxy` allowing `generativelanguage.googleapis.com`, `oauth2.googleapis.com`, `accounts.google.com`, `cloudcode-pa.googleapis.com`, `github.com`, `api.github.com` (ports 80/443; private/SSRF/DNS-rebind IPs blocked) |
+| **Secret-file protections** | **Provider Seatbelt** + **Guard hook** (`.env*`, `.envrc`, `.npmrc`, `.ui-token`, `~/.ssh`, `~/.aws`; approved templates only) | **Provider Sandbox** + **Guard hook** (same policy) | **`run_shell`: OS Seatbelt** denies read/write/move/link on `.env*`/`.envrc` (+ `.npmrc`, `.ui-token`, `~/.ssh`, `~/.aws`). **Python file tools: App-level** `is_secret_path()` + `slipway-guard.py` (blocks read/write/edit/grep & symlink targets) | **OS Seatbelt** denies read & write/move/link on `.env*`/`.envrc` (case-insensitive, nested, symlinks, post-init files, git-tracked secrets) + `.npmrc`, `.ui-token`, `~/.ssh`, `~/.aws` | **OS Seatbelt** denies read & write/move/link on `.env*`/`.envrc` (case-insensitive, nested, symlinks, post-init files, git-tracked secrets) + `.npmrc`, `.ui-token`, `~/.ssh`, `~/.aws` |
+| **Human approval requirements** | Console gates (`approvals.json`) + interactive `can_use_tool` / `PreToolUse` prompts | Console gates (`approvals.json`) + `preToolUse` hook | Console gates (`approvals.json`) + `can_use_tool` / `ask_user` on every tool call | Console gates (`approvals.json`) + CLI invocation boundaries (no external `PreToolUse` tool prompt hook) | Console gates (`approvals.json`) + CLI invocation boundaries (no external `PreToolUse` tool prompt hook) |
+| **Cleanup behavior** | Temp Claude settings JSON deleted in `finally`; headless `.env*` backup restored/removed in `finally` | Per-worktree `.cursor/sandbox.json` persisted; headless `.env*` backup restored/removed in `finally` | Temp `.sb` profile deleted after every `run_shell` call in `finally`; headless `.env*` backup restored/removed in `finally` | Temp `.sb` profile deleted and `EgressAllowlistProxy.stop()` called in `finally`; headless `.env*` backup restored/removed in `finally` | Temp `.sb` profile deleted and `EgressAllowlistProxy.stop()` called in `finally`; headless `.env*` backup restored/removed in `finally` |
+| **Fail-closed behavior** | `failIfUnavailable: true` in Claude settings; guard fails closed inside worktrees | `failClosed: true` in Cursor hook config; guard fails closed inside worktrees | `run_shell` fails closed if `sandbox-exec` missing/unavailable; guard fails closed on hook error/timeout | Fails closed (never invokes CLI or direct networking) if allowlist empty, proxy fails to bind/start, `proxy_port` invalid, or `sandbox-exec` unavailable | Fails closed (never invokes CLI or direct networking) if allowlist empty, proxy fails to bind/start, `proxy_port` invalid, or `sandbox-exec` unavailable |
 
-### Secret-File Protection Policy
-- **All `.env`, `.env.*` variants** (`.env.local`, `.env.production`, `.env.development`, `.env.staging`, `.env.test`, nested dirs, case variations, and symlinks) and **`.envrc`** are denied by **both** macOS Seatbelt (`sandbox_exec.py`) and `hooks/slipway-guard.py`.
-- **Git tracking never implies safety.** Only explicitly approved placeholder template filenames are readable: `.env.example`, `.env.sample`, `.env.dist`, and `.env.template`.
+### Secret-File Policy Summary
+- **Protected secret patterns:** `.env`, any `.env.*` variant (`.env.local`, `.env.production`, `.env.development`, `.env.staging`, `.env.test`, `.env.production.local`, uppercase/mixed-case variants, nested directories, linked git worktrees, symlinks, and files created after sandbox initialization), `.envrc`, `.npmrc`, `~/.slipway/.ui-token`, `~/.ssh/`, and `~/.aws/`.
+- **Explicit allowlist only:** Only `.env.example`, `.env.sample`, `.env.dist`, and `.env.template` (and only when they are real files, **never** symlinks pointing to a secret file) are readable.
+- **Git tracking never implies safety:** Accidentally committed `.env.production` or `.env.staging` files remain blocked at both OS Seatbelt and application-guard layers.
 
 ---
 
-## 4. Known Limitations
+## 4. Unsupported Paths & Residual Limitations
 
-- **Command parsing is defense-in-depth, not proof of safety:** `tests/test_redteam_guard.py` validates known bypass patterns, but novel shell syntax or interpreter tricks can exist. Always treat the OS sandbox (`tests/test_seatbelt.py`) and local egress proxy as the primary boundary.
-- **No TLS MITM inspection inside allowed `CONNECT` tunnels:** `EgressAllowlistProxy` enforces destination hostnames, ports, and safe IP resolution (including redirects sent as new proxy requests), but does not decrypt TLS payloads sent to an already-allowlisted API host.
-- **macOS only:** Linux (`bubblewrap`/landlock) and Windows sandboxing are not implemented. Unsupported platforms fail fast rather than silently weakening isolation.
-- **Codex & Gemini interactive tool hooks:** Unlike Claude Code, Cursor, and built-in Ollama, Codex and Gemini CLIs do not currently expose an external `PreToolUse` hook wired into Slipway's `slipway-guard.py`; their headless runs rely on our Seatbelt filesystem wrapper + `EgressAllowlistProxy` + CLI-level controls.
+- **Pre-existing external hard links (OS path-based Seatbelt limitation):** Seatbelt denies `file-write*` and `file-read*` on `.env*`/`.envrc`, which blocks creating a new hard link (`ln .env.production leak.txt`) or moving/copying a secret from inside the sandbox. However, because macOS Seatbelt evaluates filesystem rules by pathname rather than inode, a hard link that was **already created outside the sandbox** under a benign filename (e.g. `benign.txt` sharing an inode with `.env.production`) is not distinguishable by path regex. Do not create hard links to secret files inside repositories.
+- **No TLS MITM inspection inside allowed `CONNECT` tunnels:** `EgressAllowlistProxy` enforces destination hostnames, ports, Host-header consistency, redirects issued as new proxy requests, and all-record SSRF/DNS-rebinding IP checks, but it does **not** decrypt TLS traffic sent over an already-allowlisted `CONNECT` tunnel (for example, to `api.openai.com` or `github.com`).
+- **Ollama Python file tools vs. `run_shell`:** Ollama's `run_shell` tool executes inside macOS Seatbelt (`network_mode="disabled"`), whereas its built-in Python file tools (`read_file`, `write_file`, `edit_file`, `grep_files`, `list_files`) run in the parent Python process protected by `is_secret_path()` and `hooks/slipway-guard.py` (application-level controls, not kernel Seatbelt).
+- **Codex & Gemini lack external `PreToolUse` hooks:** Unlike Claude Code, Cursor, and Ollama, the Codex and Gemini CLIs do not invoke `hooks/slipway-guard.py` per internal tool call. Their runtime containment depends on our macOS Seatbelt wrapper (`sandbox_exec.py`), `EgressAllowlistProxy`, and Slipway's outer CLI/governance checks.
+- **Command parsing is defense-in-depth, not proof of safety:** `hooks/slipway-guard.py` and `tests/test_redteam_guard.py` block known shell bypass patterns, but novel shell syntax or interpreter tricks can exist. Treat OS Seatbelt and `EgressAllowlistProxy` as the primary containment boundary.
+- **macOS 14+ only:** Linux (`bubblewrap`/Landlock) and Windows sandboxing are not implemented. Unsupported operating systems fail fast on Seatbelt initialization rather than silently running unsandboxed.
 - **Not a formal security audit:** Commercial deployments handling regulated repositories should undergo an independent security review prior to production rollout.
+
+---
+
+## 5. Manual macOS Release Verification Procedure
+
+Linux CI (`ubuntu-latest`) runs lint, line-limit enforcement, platform-independent unit/guard/proxy tests, and the Vue 3 build on every push. Because macOS GitHub-hosted runners are intentionally excluded from CI, **run the following manual macOS verification checklist on Apple Silicon macOS before tagging or releasing any security-sensitive change**:
+
+```bash
+# 1. Verify code quality, <=300-line production cap, and lockfile consistency
+uv run ruff check src tests hooks scripts
+uv run python scripts/check_line_limits.py
+uv lock --check --offline
+
+# 2. Run the full suite including real macOS Seatbelt & live loopback proxy tests
+uv run pytest -v tests/test_seatbelt.py tests/test_egress_proxy.py
+uv run pytest -q
+
+# 3. Verify Linux-style /tmp HOME guard behavior
+uv run pytest tests/test_guard.py tests/test_redteam_guard.py --basetemp=/tmp/slipway-linux-sim -q
+
+# 4. Verify Vue 3 console typecheck and production bundle
+npm --prefix dashboard run typecheck
+npm --prefix dashboard run build
+```
+
+Record the commit SHA, macOS version (`sw_vers`), and pass/fail counts in the release notes before publishing.
