@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from slipway.config import raw_config, slipway_dir
+from slipway.sandbox_exec import SandboxUnavailableError, wrap_command
 from slipway.state import utc_now
 
 _SAFE_SESSION_RE = re.compile(r"[^\w-]")
@@ -72,6 +73,7 @@ async def run_codex(
     abort_event: asyncio.Event | None = None,
     bin_path: str = "codex",
     timeout_seconds: float | None = None,
+    seatbelt_profile: str | Path | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Run OpenAI Codex CLI headlessly and yield unified Conductor messages."""
     cfg = raw_config()
@@ -83,6 +85,18 @@ async def run_codex(
     )
 
     argv = [bin_path, "exec", "--json", "--model", model, prompt]
+    if seatbelt_profile is not None:
+        try:
+            argv = wrap_command(argv, seatbelt_profile)
+        except SandboxUnavailableError as exc:
+            yield {
+                "type": "result",
+                "subtype": "error",
+                "is_error": True,
+                "result": f"sandbox unavailable (fail-closed): {exc}",
+                "total_cost_usd": None,
+            }
+            return
     run_env = dict(os.environ) if env is None else dict(env)
 
     try:

@@ -1,6 +1,6 @@
 # Security & Guardrails Architecture
 
-[← Back to README](../README.md)
+[← Back to README](../README.md) · [Threat Model & Security Matrix](../docs/security-model.md)
 
 Autonomous agents inevitably process untrusted third-party input: issue descriptions, pull request discussions, review comments, and CI logs. Slipway treats prompt injection as an expected threat model and enforces deterministic, code-level boundaries across every layer so no single agent failure can compromise a protected branch, repository secret, or external tracker.
 
@@ -70,5 +70,5 @@ Headless implementer and reviewer runs execute inside Claude Code's or Cursor's 
 Run the automated guard and policy test suites after any modification:
 
 ```bash
-uv run pytest tests/test_guard.py tests/test_policy.py tests/test_state.py
+uv run pytest tests/test_guard.py tests/test_redteam_guard.py tests/test_seatbelt.py tests/test_state_lock_rounds.py -q
 ```

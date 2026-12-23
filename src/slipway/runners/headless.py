@@ -41,6 +41,11 @@ from slipway.rounds import ROUND_KINDS, RoundLimitError, take_round
 from slipway.runners import codex as codex_runner
 from slipway.runners import gemini as gemini_runner
 from slipway.runners import ollama as ollama_runner
+from slipway.sandbox_exec import (
+    SandboxUnavailableError,
+    build_seatbelt_profile,
+    write_temp_profile,
+)
 
 VALID_REVIEW_KINDS = ("code-review", "security-review")
 VALID_REVIEW_EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -75,45 +80,68 @@ def _run_async_provider_headless(
     """Execute an async multi-provider runner (ollama/codex/gemini) and write its result JSON."""
 
     async def _drive() -> dict[str, Any]:
-        if runtime == "ollama":
-            stream = ollama_runner.run_ollama(
-                key=key,
-                prompt=prompt,
-                model=model,
-                cwd=cwd,
-                env=env,
-                timeout_seconds=float(timeout_seconds),
-            )
-        elif runtime == "codex":
-            stream = codex_runner.run_codex(
-                key=key,
-                prompt=prompt,
-                model=model,
-                cwd=cwd,
-                env=env,
-                timeout_seconds=float(timeout_seconds),
-            )
-        else:
-            stream = gemini_runner.run_gemini(
-                key=key,
-                prompt=prompt,
-                model=model,
-                cwd=cwd,
-                env=env,
-                timeout_seconds=float(timeout_seconds),
-            )
+        sb_profile: Path | None = None
+        try:
+            if runtime == "ollama":
+                stream = ollama_runner.run_ollama(
+                    key=key,
+                    prompt=prompt,
+                    model=model,
+                    cwd=cwd,
+                    env=env,
+                    timeout_seconds=float(timeout_seconds),
+                )
+            else:
+                ticket_dir = slipway_dir() / key
+                sb_text = build_seatbelt_profile(
+                    worktree=cwd,
+                    ticket_dir=ticket_dir,
+                    allow_network=True,
+                )
+                sb_profile = write_temp_profile(sb_text)
+                if runtime == "codex":
+                    stream = codex_runner.run_codex(
+                        key=key,
+                        prompt=prompt,
+                        model=model,
+                        cwd=cwd,
+                        env=env,
+                        timeout_seconds=float(timeout_seconds),
+                        seatbelt_profile=sb_profile,
+                    )
+                else:
+                    stream = gemini_runner.run_gemini(
+                        key=key,
+                        prompt=prompt,
+                        model=model,
+                        cwd=cwd,
+                        env=env,
+                        timeout_seconds=float(timeout_seconds),
+                        seatbelt_profile=sb_profile,
+                    )
 
-        last_result: dict[str, Any] = {
-            "type": "result",
-            "subtype": "error",
-            "is_error": True,
-            "result": f"{runtime} runner ended without a result",
-            "total_cost_usd": 0.0 if runtime == "ollama" else None,
-        }
-        async for msg in stream:
-            if isinstance(msg, dict) and msg.get("type") == "result":
-                last_result = msg
-        return last_result
+            last_result: dict[str, Any] = {
+                "type": "result",
+                "subtype": "error",
+                "is_error": True,
+                "result": f"{runtime} runner ended without a result",
+                "total_cost_usd": 0.0 if runtime == "ollama" else None,
+            }
+            async for msg in stream:
+                if isinstance(msg, dict) and msg.get("type") == "result":
+                    last_result = msg
+            return last_result
+        except SandboxUnavailableError as exc:
+            return {
+                "type": "result",
+                "subtype": "error",
+                "is_error": True,
+                "result": f"sandbox unavailable (fail-closed): {exc}",
+                "total_cost_usd": 0.0 if runtime == "ollama" else None,
+            }
+        finally:
+            if sb_profile is not None:
+                sb_profile.unlink(missing_ok=True)
 
     result = asyncio.run(_drive())
     out_path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

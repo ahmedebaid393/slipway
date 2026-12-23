@@ -123,7 +123,7 @@ PROTECTED_EDIT_PATHS = (
 )
 # written only by Slipway on the user's behalf (agents reply in review/<doc>.replies.json)
 # also STOP (a stopped ticket can't unstop itself) and sessions.json (a run can't unregister itself from its ticket)
-HUMAN_ONLY = re.compile(_k(r"(^|/)\.slipway/((PROJ|SBX)-\d+/(approvals\.json|override\.json|run\.lock|STOP|sessions\.json|review/(?![^\s'\"/]*\.replies\.json)[^\s'\"/]+\.json|review/attachments(/|\b))|coordinator/allow-always\.json)"))
+HUMAN_ONLY = re.compile(_k(r"(^|/)\.slipway/(((PROJ|SBX)-\d+/(approvals\.json|override\.json|run\.lock|STOP|sessions\.json|review/(?![^\s'\"/]*\.replies\.json)[^\s'\"/]+\.json|review/attachments(/|\b)))|coordinator/allow-always\.json|STOP(?=$|[\s'\"/;|&]))"))
 # Slipway's launch token (~/.slipway/.ui-token): named directly, as a dotfile glob in ~/.slipway, or read by a recursive
 # search / copy of ~/.slipway itself, or ~ or / as a whole (Grep, Glob and shell alike)
 UI_TOKEN = re.compile(r"\.ui-token|\.slipway/\.[^\s/'\"]*[*?\[]|\.slipway/\*")
@@ -428,6 +428,8 @@ def check_git(args, workdir, slipway):
         branch = git_branch(workdir)
         targets = [r.split(":")[-1].replace("refs/heads/", "") for r in refspecs] or [branch]
         targets = [branch if t == "HEAD" else t for t in targets]
+        if "--no-verify" in rest and slipway:
+            decide("deny", "pushes in /slipway worktrees must run the repo's git hooks")
         if any(t in PROTECTED_BRANCHES for t in targets):
             decide("deny", f"push to protected branch {targets} is never allowed")
         if slipway and not all(SLIPWAY_BRANCH.match(t) for t in targets):
@@ -778,14 +780,23 @@ def check_bash(cmd, cwd, slipway):
 
 
 def check_file(tool, path, slipway):
-    if tool != "Read" and HUMAN_ONLY.search(path):
-        decide("deny", f"{tool} on {path}: approvals, overrides, the run lock and review comments are written only by you, in Slipway")
-    if tool != "Read" and STATE_FILES.search(path):
-        decide("deny", f"{tool} on {path}: {STATE_MSG}")
-    if any(p.search(path) for p in SECRET_PATHS) and not is_tracked_env(path):
-        escalate(slipway, f"{tool} on a secrets file {path}")
-    if tool != "Read" and any(p.search(path) for p in PROTECTED_EDIT_PATHS):
-        escalate(slipway or in_slipway(path), f"{tool} on protected path {path}")
+    candidates = [path]
+    if path:
+        try:
+            full = os.path.realpath(os.path.expanduser(path))
+            if full != path:
+                candidates.append(full)
+        except OSError:
+            pass
+    for p in candidates:
+        if tool != "Read" and HUMAN_ONLY.search(p):
+            decide("deny", f"{tool} on {path}: approvals, overrides, the run lock and review comments are written only by you, in Slipway")
+        if tool != "Read" and STATE_FILES.search(p):
+            decide("deny", f"{tool} on {path}: {STATE_MSG}")
+        if any(pat.search(p) for pat in SECRET_PATHS) and not is_tracked_env(p):
+            escalate(slipway, f"{tool} on a secrets file {path}")
+        if tool != "Read" and any(pat.search(p) for pat in PROTECTED_EDIT_PATHS):
+            escalate(slipway or in_slipway(p), f"{tool} on protected path {path}")
 
 
 def check_atlassian(tool, tin):
@@ -803,7 +814,15 @@ def check_ui_token(tool, tin, cwd):
     """Agents never read or change Slipway's launch token. It is what lets the page's buttons act."""
     # what the call reads or writes, never the content it writes (code and docs may mention the file)
     if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit", "Read"):
-        target = str(tin.get("file_path") or tin.get("notebook_path") or "")
+        raw_t = str(tin.get("file_path") or tin.get("notebook_path") or "")
+        target = raw_t
+        if raw_t:
+            try:
+                resolved = os.path.realpath(os.path.join(cwd or "", os.path.expanduser(raw_t)))
+                if resolved != raw_t:
+                    target = f"{raw_t} {resolved}"
+            except OSError:
+                pass
     elif tool in ("Grep", "Glob"):
         target = " ".join(str(tin.get(k) or "") for k in ("path", "pattern", "glob"))
     elif tool == "Bash":

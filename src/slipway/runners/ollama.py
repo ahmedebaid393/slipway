@@ -33,6 +33,12 @@ from pydantic_ai.providers.openai import OpenAIProvider
 
 from slipway.config import repo_root, slipway_dir
 from slipway.providers import ollama_base_url
+from slipway.sandbox_exec import (
+    SandboxUnavailableError,
+    build_seatbelt_profile,
+    wrap_command,
+    write_temp_profile,
+)
 from slipway.state import utc_now
 
 CanUseToolFn = Callable[[str, dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -289,7 +295,7 @@ def _build_ollama_agent(model_obj: Any) -> Agent[OllamaDeps, str]:
 
     @agent.tool
     async def run_shell(ctx: RunContext[OllamaDeps], command: str) -> str:
-        """Execute a shell command inside the ticket working directory."""
+        """Execute a shell command inside the ticket working directory under OS Seatbelt."""
         ok, _, err = await _authorize_tool(ctx.deps, "Bash", {"command": command})
         _append_ndjson(
             ctx.deps.transcript_path,
@@ -297,21 +303,33 @@ def _build_ollama_agent(model_obj: Any) -> Agent[OllamaDeps, str]:
         )
         if not ok:
             return f"ERROR: {err}"
+        profile_path: Path | None = None
         try:
+            tdir = slipway_dir() / ctx.deps.key
+            profile_text = build_seatbelt_profile(
+                worktree=ctx.deps.cwd,
+                ticket_dir=tdir,
+                allow_network=False,
+            )
+            profile_path = write_temp_profile(profile_text)
+            argv = wrap_command(["/bin/bash", "-c", command], profile_path)
             proc = await asyncio.create_subprocess_exec(
-                "/bin/bash",
-                "-c",
-                command,
+                *argv,
                 cwd=str(ctx.deps.cwd),
                 env={**os.environ, **ctx.deps.env},
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120.0)
+        except SandboxUnavailableError as exc:
+            return f"ERROR: sandbox unavailable (fail-closed): {exc}"
         except TimeoutError:
             return "ERROR: command timed out after 120s"
         except OSError as exc:
             return f"ERROR: {exc}"
+        finally:
+            if profile_path is not None:
+                profile_path.unlink(missing_ok=True)
         out = stdout.decode("utf-8", errors="replace")
         err_text = stderr.decode("utf-8", errors="replace")
         combined = f"exit={proc.returncode}\n{out}"
