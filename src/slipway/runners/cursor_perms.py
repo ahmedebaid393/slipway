@@ -116,7 +116,7 @@ def has_active_cursor_guard_hook(hooks_path: Path | None = None) -> bool:
         if not isinstance(entry, dict):
             continue
         cmd = str(entry.get("command") or "")
-        if "slipway-guard.py" in cmd and entry.get("failClosed") is not False:
+        if "slipway-guard.py" in cmd and entry.get("failClosed") is True:
             return True
     return False
 

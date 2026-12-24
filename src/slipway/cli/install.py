@@ -223,18 +223,24 @@ def run_install(
 
     print("== Cursor hooks (~/.cursor/hooks.json)")
     cursor_dir = home / ".cursor"
-    added_cursor_hooks: list[str] = []
-    if cursor_dir.is_dir():
-        cursor_hooks_file = cursor_dir / "hooks.json"
+    cursor_hooks_file = cursor_dir / "hooks.json"
+    cursor_tpl = repo / "settings" / "cursor-hooks.json"
+    try:
+        if not cursor_tpl.is_file():
+            raise OSError(f"missing Cursor hooks template: {cursor_tpl}")
+        cursor_dir.mkdir(parents=True, exist_ok=True)
         if not cursor_hooks_file.exists():
             _write_json_atomic(cursor_hooks_file, {"version": 1, "hooks": {}})
         added_cursor_hooks, ch_changed = _merge_cursor_hooks(
-            cursor_hooks_file, repo / "settings" / "cursor-hooks.json", backup_root, home
+            cursor_hooks_file, cursor_tpl, backup_root, home
         )
-        print(f"  merged (previous copy in {backup_root})" if ch_changed else "  already up to date")
-        changed = changed or ch_changed
-    else:
-        print("  no ~/.cursor: skipped")
+        if not added_cursor_hooks:
+            raise ValueError("Cursor hooks template did not produce any security hook entries")
+    except (OSError, ValueError) as exc:
+        print(f"install: failed to configure Cursor security hooks ({exc})", file=sys.stderr)
+        return 1
+    print(f"  merged (previous copy in {backup_root})" if ch_changed else "  already up to date")
+    changed = changed or ch_changed
 
     plugin_installed = cursor_mcp = cursor_allow = False
     if not is_light:

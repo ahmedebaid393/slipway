@@ -17,7 +17,8 @@ def merge_cursor_hooks(
     backup_root: Path,
     home: Path,
 ) -> tuple[list[str], bool]:
-    """Merge Slipway's Cursor hook entries into ~/.cursor/hooks.json."""
+    """Merge Slipway's Cursor hook entries into ~/.cursor/hooks.json (idempotent, fail-closed)."""
+    cursor_hooks_path.parent.mkdir(parents=True, exist_ok=True)
     cur = _read_json(cursor_hooks_path, {"version": 1, "hooks": {}})
     if not isinstance(cur, dict):
         cur = {"version": 1, "hooks": {}}
@@ -35,9 +36,9 @@ def merge_cursor_hooks(
             if not isinstance(entries, list):
                 continue
             existing = list(nxt_hooks.get(event_name) or [])
-            existing_cmds = {
-                item.get("command")
-                for item in existing
+            by_cmd = {
+                item.get("command"): idx
+                for idx, item in enumerate(existing)
                 if isinstance(item, dict) and isinstance(item.get("command"), str)
             }
             for entry in entries:
@@ -48,11 +49,17 @@ def merge_cursor_hooks(
                 if "~/" in cmd:
                     cmd = re.sub(r"(^|\s)~/", lambda m: f"{m.group(1)}{home_str}/", cmd)
                     expanded["command"] = cmd
-                if cmd:
-                    added_cmds.append(cmd)
-                if cmd and cmd not in existing_cmds:
+                if not cmd:
+                    continue
+                added_cmds.append(cmd)
+                if cmd not in by_cmd:
                     existing.append(expanded)
-                    existing_cmds.add(cmd)
+                    by_cmd[cmd] = len(existing) - 1
+                elif expanded.get("failClosed") is True:
+                    cur_entry = dict(existing[by_cmd[cmd]])
+                    if cur_entry.get("failClosed") is not True:
+                        cur_entry["failClosed"] = True
+                        existing[by_cmd[cmd]] = cur_entry
             nxt_hooks[event_name] = existing
 
     nxt["hooks"] = nxt_hooks
