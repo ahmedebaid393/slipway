@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -44,8 +45,8 @@ def merge_cursor_hooks(
                     continue
                 expanded = dict(entry)
                 cmd = str(expanded.get("command", ""))
-                if cmd.startswith("~/"):
-                    cmd = home_str + cmd[1:]
+                if "~/" in cmd:
+                    cmd = re.sub(r"(^|\s)~/", lambda m: f"{m.group(1)}{home_str}/", cmd)
                     expanded["command"] = cmd
                 if cmd:
                     added_cmds.append(cmd)

@@ -1,8 +1,9 @@
-"""Hostname, port, alternate-IP, and SSRF-safe DNS policies for Slipway egress proxying."""
+"""Hostname, port, alternate-IP, header-parsing, and SSRF-safe DNS policies for Slipway egress proxying."""
 
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
 
 from slipway import SlipwayError
@@ -20,7 +21,6 @@ PROVIDER_ALLOWED_HOSTS: dict[str, tuple[str, ...]] = {
     ),
 }
 
-# Carrier-grade NAT (RFC 6598) and other non-global ranges that must never be reached.
 _EXTRA_FORBIDDEN_NETS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
     ipaddress.ip_network("100.64.0.0/10"),
     ipaddress.ip_network("192.0.0.0/24"),
@@ -28,6 +28,19 @@ _EXTRA_FORBIDDEN_NETS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]
     ipaddress.ip_network("2002::/16"),
     ipaddress.ip_network("2001::/32"),
 )
+
+_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+_HOP_BY_HOP_HEADERS = frozenset({
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "proxy-authorization",
+    "proxy-authenticate",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+})
 
 
 class EgressProxyError(SlipwayError):
@@ -42,8 +55,9 @@ def normalize_host(authority: str) -> str:
     host = authority.rsplit("@", 1)[-1].strip()
     if host.startswith("[") and "]" in host:
         host = host[1 : host.index("]")]
-    else:
+    elif host.count(":") == 1:
         host = host.split(":", 1)[0]
+    # Note: if host contains >=2 colons, it is an unbracketed IPv6 literal — do NOT split on ':'.
     return host.lower().rstrip(".")
 
 
@@ -56,7 +70,6 @@ def parse_ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address
         return ipaddress.ip_address(clean)
     except ValueError:
         pass
-    # Catch octal (0177.0.0.1), hex (0x7f000001), decimal (2130706433), and shorthand (127.1).
     try:
         packed = socket.inet_aton(clean)
         return ipaddress.IPv4Address(packed)
@@ -125,21 +138,93 @@ def parse_host_port(target: str, default_port: int) -> tuple[str, int]:
         end = t.index("]")
         host = t[1:end]
         rest = t[end + 1 :]
-        port = int(rest[1:]) if rest.startswith(":") and rest[1:].isdigit() else default_port
-        return host, port
-    if ":" in t:
+        if rest == "":
+            return host, default_port
+        if rest.startswith(":") and rest[1:].isdigit():
+            return host, int(rest[1:])
+        raise ValueError(f"invalid port in target: {target!r}")
+    if t.count(":") == 1:
         host, port_s = t.rsplit(":", 1)
-        if port_s.isdigit():
-            return host, int(port_s)
+        if not port_s.isdigit():
+            raise ValueError(f"invalid port in target: {target!r}")
+        return host, int(port_s)
     return t, default_port
 
 
-def resolve_safe_ip(host: str, port: int, *, allow_loopback: bool) -> str | None:
-    """Resolve host in parent process and validate ALL returned IPs (blocks DNS rebinding/SSRF).
+def parse_http_headers(
+    raw_head: bytes,
+) -> tuple[tuple[str, str, str], list[tuple[str, str]]] | None:
+    """Strictly parse an HTTP/1.x request head; reject bare CR/LF, obs-fold, or malformed names."""
+    if not raw_head.endswith(b"\r\n\r\n"):
+        return None
+    body = raw_head[:-4]
+    # Reject bare CR or bare LF anywhere outside valid CRLF separators.
+    if b"\r" in body.replace(b"\r\n", b"") or b"\n" in body.replace(b"\r\n", b""):
+        return None
+    lines = body.decode("latin-1").split("\r\n")
+    if not lines:
+        return None
+    parts = lines[0].split(" ")
+    if len(parts) != 3 or parts[2] not in ("HTTP/1.0", "HTTP/1.1"):
+        return None
+    headers: list[tuple[str, str]] = []
+    for line in lines[1:]:
+        if not line or line[0] in (" ", "\t") or ":" not in line:
+            return None
+        name, val = line.split(":", 1)
+        if not _HEADER_NAME_RE.fullmatch(name):
+            return None
+        headers.append((name, val.strip()))
+    return (parts[0].upper(), parts[1], parts[2]), headers
 
-    If ANY resolved A or AAAA record points to a prohibited IP range, the entire
-    resolution is rejected so a dual-record or rebinding response cannot slip through.
-    """
+
+def validate_host_header(
+    headers: list[tuple[str, str]], expected_host: str, expected_port: int, default_port: int
+) -> bool:
+    """Verify at most one Host header exists, is non-empty, and matches target host (and port)."""
+    host_vals = [val for name, val in headers if name.lower() == "host"]
+    if len(host_vals) > 1:
+        return False
+    if not host_vals:
+        return True
+    raw_val = host_vals[0]
+    if not raw_val or "@" in raw_val:
+        return False
+    try:
+        hdr_host, hdr_port = parse_host_port(raw_val, default_port)
+    except ValueError:
+        return False
+    norm_hdr = normalize_host(hdr_host)
+    if not norm_hdr or norm_hdr != normalize_host(expected_host):
+        return False
+    return not (":" in raw_val and not raw_val.endswith("]") and hdr_port != expected_port)
+
+
+def filter_forward_headers(headers: list[tuple[str, str]]) -> tuple[list[str], int] | None:
+    """Strip hop-by-hop headers, reject Transfer-Encoding, and validate Content-Length."""
+    content_length = 0
+    seen_cl = False
+    out: list[str] = []
+    for name, val in headers:
+        lname = name.lower()
+        if lname == "transfer-encoding":
+            return None
+        if lname == "content-length":
+            if seen_cl or not val.isdigit():
+                return None
+            seen_cl = True
+            content_length = int(val)
+            out.append(f"{name}: {val}")
+            continue
+        if lname in _HOP_BY_HOP_HEADERS:
+            continue
+        out.append(f"{name}: {val}")
+    out.append("Connection: close")
+    return out, content_length
+
+
+def resolve_safe_ip(host: str, port: int, *, allow_loopback: bool) -> str | None:
+    """Resolve host in parent process and validate ALL returned IPs (blocks DNS rebinding/SSRF)."""
     norm = normalize_host(host)
     if not norm:
         return None

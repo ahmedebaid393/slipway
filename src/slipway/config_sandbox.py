@@ -51,6 +51,8 @@ def render_sandbox_settings(
         fs_cfg["allowWrite"] = expand_paths(fs_cfg["allowWrite"])
     if isinstance(fs_cfg.get("denyWrite"), list):
         fs_cfg["denyWrite"] = expand_paths(fs_cfg["denyWrite"])
+    if isinstance(fs_cfg.get("denyRead"), list):
+        fs_cfg["denyRead"] = expand_paths(fs_cfg["denyRead"])
 
     net_cfg = sandbox.setdefault("network", {})
     if isinstance(net_cfg.get("allowedDomains"), list):
@@ -95,7 +97,16 @@ def write_cursor_sandbox(
     cursor_dir = wt / ".cursor"
     cursor_dir.mkdir(parents=True, exist_ok=True)
 
-    allow_write = rendered.get("sandbox", {}).get("filesystem", {}).get("allowWrite", [])
+    fs_rendered = rendered.get("sandbox", {}).get("filesystem", {})
+    allow_write = fs_rendered.get("allowWrite", [])
+    deny_write = [
+        (home_str + p[1:] if p.startswith("~") else p)
+        for p in fs_rendered.get("denyWrite", [])
+    ]
+    deny_read = [
+        (home_str + p[1:] if p.startswith("~") else p)
+        for p in fs_rendered.get("denyRead", [])
+    ]
     additional_rw = [
         (home_str + p[1:] if p.startswith("~") else p)
         for p in allow_write
@@ -106,12 +117,15 @@ def write_cursor_sandbox(
     sandbox_doc = {
         "type": "workspace_readwrite",
         "additionalReadwritePaths": additional_rw,
+        "denyWrite": deny_write,
+        "denyRead": deny_read,
         "networkPolicy": {"default": "deny", "allow": allowed_domains},
     }
     sandbox_file = cursor_dir / "sandbox.json"
     sandbox_file.write_text(json.dumps(sandbox_doc, indent=2) + "\n", encoding="utf-8")
 
     ticket_dir = str(slipway_dir() / key)
+    perm_deny = rendered.get("permissions", {}).get("deny", [])
     cli_doc = {
         "permissions": {
             "allow": [f"Write({ticket_dir}/**)"],
@@ -121,6 +135,7 @@ def write_cursor_sandbox(
                 "Shell(git:fetch*)",
                 "Shell(git:pull*)",
                 "Shell(git:ls-remote*)",
+                *perm_deny,
             ],
         }
     }

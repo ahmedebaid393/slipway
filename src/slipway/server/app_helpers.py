@@ -52,22 +52,29 @@ NOT_BUILT_HTML = (
 
 
 def load_or_create_token(*, new_link: bool = False) -> str:
-    """Read `~/.slipway/.ui-token` (requiring mode 0600) or generate a fresh 32-char token."""
+    """Read `~/.slipway/.ui-token` (requiring mode 0600, non-symlink) or atomically generate one."""
     token_file = slipway_dir() / ".ui-token"
     if not new_link:
         try:
-            st = token_file.stat()
-            val = token_file.read_text(encoding="utf-8").strip()
-            if (st.st_mode & 0o077) == 0 and TOKEN_RE.fullmatch(val):
-                return val
+            if not token_file.is_symlink():
+                st = token_file.stat()
+                val = token_file.read_text(encoding="utf-8").strip()
+                if (st.st_mode & 0o077) == 0 and TOKEN_RE.fullmatch(val):
+                    return val
         except OSError:
             pass
     token = secrets.token_urlsafe(24)
     token_file.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(f"{token}\n")
-    os.chmod(token_file, 0o600)
+    tmp = token_file.parent / f".ui-token.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(f"{token}\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, token_file)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
     return token
 
 

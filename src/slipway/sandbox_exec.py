@@ -38,7 +38,9 @@ HUMAN_ONLY_TICKET_FILES: tuple[str, ...] = (
     "run.lock",
     "STOP",
     "sessions.json",
+    "waiting.json",
     "review",
+    "transcripts",
 )
 
 APPROVED_ENV_TEMPLATES: tuple[str, ...] = (
@@ -48,10 +50,11 @@ APPROVED_ENV_TEMPLATES: tuple[str, ...] = (
     ".env.template",
 )
 
-_SECRET_SUBPATHS: tuple[str, ...] = (".ssh", ".aws")
-_SECRET_FILES: tuple[str, ...] = (".npmrc",)
+_SECRET_SUBPATHS: tuple[str, ...] = (".ssh", ".aws", ".config/gh", "Library/Keychains")
+_SECRET_FILES: tuple[str, ...] = (".npmrc", ".netrc", ".git-credentials")
 
 _ENV_SECRET_REGEX = r'/\.([Ee][Nn][Vv]([Rr][Cc]|\.[^/]*)?)$'
+_NPMRC_REGEX = r'/\.[Nn][Pp][Mm][Rr][Cc]$'
 _ENV_TEMPLATE_REGEX = (
     r'/\.[Ee][Nn][Vv]\.'
     r'([Ee][Xx][Aa][Mm][Pp][Ll][Ee]|[Ss][Aa][Mm][Pp][Ll][Ee]|[Dd][Ii][Ss][Tt]|[Tt][Ee][Mm][Pp][Ll][Aa][Tt][Ee])$'
@@ -106,11 +109,15 @@ def _append_secret_rules(lines: list[str], home: Path) -> None:
         for variant in _path_variants(home / rel_file):
             lines.append(f'(deny file-read* (literal "{_sbpl_escape(variant)}"))')
 
-    # Deny reading AND renaming/linking/modifying ALL .env, .env.* variants and .envrc.
+    # Deny reading AND renaming/linking/modifying ALL .env, .env.* variants, .envrc, and .npmrc.
     # Last matching rule wins in SBPL: re-allow reads only for explicitly approved templates.
     lines.append(f'(deny file-read* (regex #"{_ENV_SECRET_REGEX}"))')
     lines.append(f'(deny file-write* (regex #"{_ENV_SECRET_REGEX}"))')
+    lines.append(f'(deny file-read* (regex #"{_NPMRC_REGEX}"))')
+    lines.append(f'(deny file-write* (regex #"{_NPMRC_REGEX}"))')
     lines.append(f'(allow file-read* (regex #"{_ENV_TEMPLATE_REGEX}"))')
+    # Block Keychain IPC lookups (prevents `/usr/bin/security` credential extraction).
+    lines.append('(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd"))')
 
 
 def _append_network_rules(
@@ -136,7 +143,7 @@ def _append_network_rules(
             raise SandboxUnavailableError(f"Invalid egress proxy port: {proxy_port}")
         lines.append("; Proxy-restricted egress: block all direct TCP/UDP/DNS/IPv4/IPv6/raw sockets.")
         lines.append("(deny network*)")
-        lines.append(f'(allow network-outbound (remote ip "localhost:{proxy_port}"))')
+        lines.append(f'(allow network-outbound (remote tcp "localhost:{proxy_port}"))')
         return
 
     if effective_mode == "unrestricted":
@@ -161,6 +168,7 @@ def build_seatbelt_profile(
     ticket_dir: str | Path | None = None,
     repo_gits: Iterable[str | Path] = (),
     extra_write_paths: Iterable[str | Path] = (),
+    read_only: bool = False,
     network_mode: NetworkMode = "disabled",
     allow_network: bool = False,
     allow_loopback: bool = False,
@@ -176,15 +184,11 @@ def build_seatbelt_profile(
         '(allow file-write* (literal "/dev/null") (literal "/dev/tty") (literal "/dev/zero"))',
     ]
 
-    write_roots: list[str | Path] = [
-        worktree,
-        "/tmp",
-        "/private/tmp",
-        *repo_gits,
-        *extra_write_paths,
-    ]
-    if ticket_dir is not None:
-        write_roots.append(ticket_dir)
+    write_roots: list[str | Path] = ["/tmp", "/private/tmp"]
+    if not read_only:
+        write_roots.extend([worktree, *repo_gits, *extra_write_paths])
+        if ticket_dir is not None:
+            write_roots.append(ticket_dir)
 
     seen_writes: set[str] = set()
     for root in write_roots:
@@ -198,7 +202,7 @@ def build_seatbelt_profile(
             target = Path(ticket_dir) / rel
             for variant in _path_variants(target):
                 esc = _sbpl_escape(variant)
-                if rel == "review":
+                if rel in ("review", "transcripts"):
                     lines.append(f'(deny file-write* (subpath "{esc}"))')
                 else:
                     lines.append(f'(deny file-write* (literal "{esc}"))')

@@ -336,6 +336,7 @@ echo '{"type":"turn.completed","output_text":"Implemented fix"}'
             model="gpt-5-codex",
             cwd=tmp_path,
             bin_path=str(fake_codex),
+            allow_unsandboxed=True,
         )
     ]
     assert events[0]["type"] == "system"
@@ -365,6 +366,7 @@ echo '{"type":"result","status":"success","response":"All tests pass"}'
             model="gemini-2.5-pro",
             cwd=tmp_path,
             bin_path=str(fake_gemini),
+            allow_unsandboxed=True,
         )
     ]
     assert events[0]["type"] == "system"
@@ -725,7 +727,7 @@ async def test_custom_codex_and_gemini_runners_cannot_bypass_sandbox_and_proxy(
     assert st is not None and st["status"] == "done"
     assert captured.get("profile_exists_during_run") is True
     assert "(deny network*)" in captured["profile_text"]
-    assert '(allow network-outbound (remote ip "localhost:' in captured["profile_text"]
+    assert '(allow network-outbound (remote tcp "localhost:' in captured["profile_text"]
     assert "HTTP_PROXY" in captured["env"]
     assert "HTTPS_PROXY" in captured["env"]
     assert captured["env"]["NO_PROXY"] == ""

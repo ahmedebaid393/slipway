@@ -12,7 +12,7 @@ from typing import Any
 
 from slipway import SlipwayError
 from slipway import lock as ticket_lock
-from slipway.config import resolve_model
+from slipway.config import get_config, resolve_model
 from slipway.keys import is_valid_key, key_src
 from slipway.runners import codex as codex_runner
 from slipway.runners import cursor as cursor_runner
@@ -80,6 +80,9 @@ def open_provider_stream(
     if runtime in ("codex", "gemini"):
         default_fn = codex_runner.run_codex if runtime == "codex" else gemini_runner.run_gemini
         fn = provider_starters.get(runtime) or default_fn
+        wt_root = os.path.realpath(get_config()["worktrees"])
+        real_cwd = os.path.realpath(cwd_str)
+        in_worktree = real_cwd.startswith(wt_root + os.sep)
         return run_proxied_sandboxed_provider(
             runtime=runtime,
             key=key,
@@ -89,12 +92,13 @@ def open_provider_stream(
             env=env,
             runner_fn=fn,
             abort_event=run.cancel_event,
+            read_only=not in_worktree,
         )
     always_tools = _claude_always()
     if starter is not None:
         opts_dict: dict[str, Any] = {
             "cwd": cwd_str, "additional_directories": [str(_dir_of(key))],
-            "setting_sources": ["user", "project", "local"], "can_use_tool": can_use_tool,
+            "setting_sources": ["user"], "can_use_tool": can_use_tool,
             "env": env, "max_turns": int(caps["turns"]), "max_budget_usd": float(caps["budget"]),
             "cancel_event": run.cancel_event,
         }
@@ -104,7 +108,7 @@ def open_provider_stream(
     if _sdk_query is None or ClaudeAgentOptions is None:
         raise RuntimeError("claude-agent-sdk is not installed")
     sdk_opts = ClaudeAgentOptions(
-        cwd=cwd_str, add_dirs=[str(_dir_of(key))], setting_sources=["user", "project", "local"],
+        cwd=cwd_str, add_dirs=[str(_dir_of(key))], setting_sources=["user"],
         can_use_tool=can_use_tool, env=env, max_turns=int(caps["turns"]),
         max_budget_usd=float(caps["budget"]), allowed_tools=always_tools if always_tools else [],
     )

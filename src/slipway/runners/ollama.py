@@ -54,6 +54,7 @@ async def run_ollama(
     base_url: str | None = None,
     model_override: Any = None,
     timeout_seconds: float | None = None,
+    read_only: bool = False,
 ) -> AsyncIterator[dict[str, Any]]:
     """Run an Ollama agent session and yield unified Conductor stream messages."""
     session_id = f"ollama-{secrets.token_hex(6)}"
@@ -85,6 +86,7 @@ async def run_ollama(
         transcript_path=tfile,
         can_use_tool=can_use_tool,
         env=dict(env or {}),
+        read_only=read_only,
     )
     model_obj = model_override if model_override is not None else _create_ollama_model(model, resolved_url)
     agent = _build_ollama_agent(model_obj)

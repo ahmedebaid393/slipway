@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-import re
 from typing import Any
 
 from fastapi import FastAPI, Request, Response
@@ -13,6 +13,7 @@ from slipway import SlipwayError
 from slipway.config import config_path, is_anthropic_model
 from slipway.keys import is_valid_key
 from slipway.providers import PROVIDER_ORDER, VALID_RUNTIMES
+from slipway.providers_ollama import validate_ollama_base_url
 from slipway.runners import conductor as default_conductor
 from slipway.server.app_helpers import MODEL_ID_RE, TIERS, ServerContext
 from slipway.server.app_runtime import _runtime_info
@@ -84,14 +85,17 @@ def register(app: FastAPI, ctx: ServerContext) -> None:
             auto_val = body["autoApprove"]
             update_json(cfg_file, lambda cur: {**(cur if isinstance(cur, dict) else {}), "autoApprove": auto_val})
             print(f"{utc_now()} auto-approve mode: {'on' if auto_val else 'off'}", flush=True)
-            return JSONResponse(_runtime_info())
+            return JSONResponse(await asyncio.to_thread(_runtime_info))
 
         if scope == "global" and isinstance(body.get("ollamaBaseUrl"), str) and "runtime" not in body:
             raw_url = body["ollamaBaseUrl"].strip()
-            if raw_url and not re.match(r"^https?://[^\s]{1,200}$", raw_url):
-                return JSONResponse({"error": "ollamaBaseUrl must be an http(s) URL"}, status_code=400)
+            if raw_url:
+                try:
+                    raw_url = validate_ollama_base_url(raw_url)
+                except ValueError as exc:
+                    return JSONResponse({"error": str(exc)}, status_code=400)
             update_json(cfg_file, lambda cur: _apply_ollama_url(dict(cur) if isinstance(cur, dict) else {}, raw_url))
-            return JSONResponse(_runtime_info())
+            return JSONResponse(await asyncio.to_thread(_runtime_info))
 
         valid_str = ", ".join(PROVIDER_ORDER)
         rt = None if body.get("runtime") is None else str(body.get("runtime"))
@@ -102,17 +106,27 @@ def register(app: FastAPI, ctx: ServerContext) -> None:
                 return JSONResponse(
                     {"error": f"the default runtime must be one of: {valid_str}"}, status_code=400
                 )
+            validated_ollama_url: str | None = None
+            if isinstance(body.get("ollamaBaseUrl"), str):
+                raw_url = body["ollamaBaseUrl"].strip()
+                if raw_url:
+                    try:
+                        validated_ollama_url = validate_ollama_base_url(raw_url)
+                    except ValueError as exc:
+                        return JSONResponse({"error": str(exc)}, status_code=400)
+                else:
+                    validated_ollama_url = ""
 
             def _upd_rt_global(cur: Any) -> dict[str, Any]:
                 base = dict(cur) if isinstance(cur, dict) else {}
                 base["runtime"] = rt
-                if isinstance(body.get("ollamaBaseUrl"), str):
-                    _apply_ollama_url(base, body["ollamaBaseUrl"].strip())
+                if validated_ollama_url is not None:
+                    _apply_ollama_url(base, validated_ollama_url)
                 return base
 
             update_json(cfg_file, _upd_rt_global)
             print(f"{utc_now()} default runtime: {rt}", flush=True)
-            return JSONResponse(_runtime_info())
+            return JSONResponse(await asyncio.to_thread(_runtime_info))
 
         key = str(body.get("key") or "")
         if not is_valid_key(key):
@@ -163,7 +177,7 @@ def register(app: FastAPI, ctx: ServerContext) -> None:
                 f"{utc_now()} models for every ticket: {json.dumps(merged_holder['models'] or 'the defaults')}",
                 flush=True,
             )
-            return JSONResponse(_runtime_info())
+            return JSONResponse(await asyncio.to_thread(_runtime_info))
 
         key = str(body.get("key") or "")
         if not is_valid_key(key):

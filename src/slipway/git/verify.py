@@ -204,10 +204,17 @@ def run_verify(
     results: list[dict[str, Any]] = []
     hard_fail = False
     for raw_step in meta.get("steps") or []:
-        parts = str(raw_step).split("|")
-        name = parts[0] if len(parts) > 0 else "step"
-        cmd = parts[1] if len(parts) > 1 else ""
-        step_mode = parts[2] if len(parts) > 2 else "hard"
+        step_str = str(raw_step)
+        name, sep, rest = step_str.partition("|")
+        if not sep:
+            cmd, step_mode = "", "hard"
+        else:
+            head, rsep, tail_mode = rest.rpartition("|")
+            if rsep and tail_mode in ("hard", "soft"):
+                cmd, step_mode = head, tail_mode
+            else:
+                cmd, step_mode = rest, "hard"
+        name = name or "step"
         safe_name = re.sub(r"[ /]", "_", name)
         step_log = log_dir / f"{safe_name}.log"
         t0 = time.monotonic()

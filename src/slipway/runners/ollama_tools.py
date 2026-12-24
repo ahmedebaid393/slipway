@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import fnmatch
 import json
 import os
@@ -18,6 +19,7 @@ from slipway.runners.ollama_guard import (
     _append_ndjson,
     _authorize_tool,
     _resolve_path,
+    is_confined_path,
     is_secret_path,
 )
 from slipway.sandbox_exec import (
@@ -56,6 +58,8 @@ def _build_ollama_agent(model_obj: Any) -> Agent[OllamaDeps, str]:
         resolved = str(_resolve_path(ctx.deps.cwd, file_path))
         if is_secret_path(raw_target) or is_secret_path(resolved):
             return f"ERROR: reading secret file is denied: {file_path}"
+        if not is_confined_path(resolved, ctx.deps.cwd, ctx.deps.key, write=False):
+            return f"ERROR: path outside ticket workspace is denied: {file_path}"
         ok, _, err = await _authorize_tool(ctx.deps, "Read", {"file_path": resolved})
         _append_ndjson(
             ctx.deps.transcript_path,
@@ -75,11 +79,15 @@ def _build_ollama_agent(model_obj: Any) -> Agent[OllamaDeps, str]:
     @agent.tool
     async def write_file(ctx: RunContext[OllamaDeps], file_path: str, content: str) -> str:
         """Write full text content to a file, creating parent directories if needed."""
+        if ctx.deps.read_only:
+            return "ERROR: write_file is disabled in read-only review mode"
         raw_p = Path(file_path).expanduser()
         raw_target = raw_p if raw_p.is_absolute() else ctx.deps.cwd / raw_p
         resolved = str(_resolve_path(ctx.deps.cwd, file_path))
         if is_secret_path(raw_target) or is_secret_path(resolved):
             return f"ERROR: modifying secret file is denied: {file_path}"
+        if not is_confined_path(resolved, ctx.deps.cwd, ctx.deps.key, write=True):
+            return f"ERROR: writing outside ticket workspace is denied: {file_path}"
         ok, _, err = await _authorize_tool(
             ctx.deps, "Write", {"file_path": resolved, "content": content}
         )
@@ -102,11 +110,15 @@ def _build_ollama_agent(model_obj: Any) -> Agent[OllamaDeps, str]:
         ctx: RunContext[OllamaDeps], file_path: str, old_string: str, new_string: str
     ) -> str:
         """Replace an exact substring in an existing file."""
+        if ctx.deps.read_only:
+            return "ERROR: edit_file is disabled in read-only review mode"
         raw_p = Path(file_path).expanduser()
         raw_target = raw_p if raw_p.is_absolute() else ctx.deps.cwd / raw_p
         resolved = str(_resolve_path(ctx.deps.cwd, file_path))
         if is_secret_path(raw_target) or is_secret_path(resolved):
             return f"ERROR: modifying secret file is denied: {file_path}"
+        if not is_confined_path(resolved, ctx.deps.cwd, ctx.deps.key, write=True):
+            return f"ERROR: editing outside ticket workspace is denied: {file_path}"
         ok, _, err = await _authorize_tool(
             ctx.deps,
             "Edit",
@@ -134,6 +146,8 @@ def _build_ollama_agent(model_obj: Any) -> Agent[OllamaDeps, str]:
     ) -> str:
         """List files under a directory matching a glob pattern."""
         root = _resolve_path(ctx.deps.cwd, directory)
+        if not is_confined_path(root, ctx.deps.cwd, ctx.deps.key, write=False):
+            return f"ERROR: directory outside ticket workspace is denied: {directory}"
         ok, _, err = await _authorize_tool(
             ctx.deps, "Glob", {"path": str(root), "pattern": pattern}
         )
@@ -157,6 +171,8 @@ def _build_ollama_agent(model_obj: Any) -> Agent[OllamaDeps, str]:
     ) -> str:
         """Search files for a regex pattern."""
         root = _resolve_path(ctx.deps.cwd, directory)
+        if not is_confined_path(root, ctx.deps.cwd, ctx.deps.key, write=False):
+            return f"ERROR: directory outside ticket workspace is denied: {directory}"
         ok, _, err = await _authorize_tool(
             ctx.deps, "Grep", {"path": str(root), "pattern": pattern}
         )
@@ -192,6 +208,8 @@ def _build_ollama_agent(model_obj: Any) -> Agent[OllamaDeps, str]:
     @agent.tool
     async def run_shell(ctx: RunContext[OllamaDeps], command: str) -> str:
         """Execute a shell command inside the ticket working directory under OS Seatbelt."""
+        if ctx.deps.read_only:
+            return "ERROR: run_shell is disabled in read-only review mode"
         ok, _, err = await _authorize_tool(ctx.deps, "Bash", {"command": command})
         _append_ndjson(
             ctx.deps.transcript_path,
@@ -200,6 +218,7 @@ def _build_ollama_agent(model_obj: Any) -> Agent[OllamaDeps, str]:
         if not ok:
             return f"ERROR: {err}"
         profile_path: Path | None = None
+        proc: asyncio.subprocess.Process | None = None
         try:
             tdir = slipway_dir() / ctx.deps.key
             profile_text = build_seatbelt_profile(
@@ -220,6 +239,16 @@ def _build_ollama_agent(model_obj: Any) -> Agent[OllamaDeps, str]:
         except SandboxUnavailableError as exc:
             return f"ERROR: sandbox unavailable (fail-closed): {exc}"
         except TimeoutError:
+            if proc is not None and proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError, OSError):
+                    proc.terminate()
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+                except TimeoutError:
+                    with contextlib.suppress(ProcessLookupError, OSError):
+                        proc.kill()
+                    with contextlib.suppress(OSError):
+                        await proc.wait()
             return "ERROR: command timed out after 120s"
         except OSError as exc:
             return f"ERROR: {exc}"

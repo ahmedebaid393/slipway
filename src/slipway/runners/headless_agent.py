@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -38,6 +37,7 @@ from slipway.runners.headless_env import (
 
 _MODE_FIXES_RE = re.compile(r"^mode:\s*fixes\b", re.IGNORECASE | re.MULTILINE)
 _CONTINUATION_YES_RE = re.compile(r"^continuation:\s*yes\b", re.IGNORECASE | re.MULTILINE)
+_SAFE_ROLE_RE = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
 
 
 def run_headless_agent(
@@ -94,8 +94,11 @@ def run_headless_agent(
     resolved_model = resolve_model(model, runtime, key)
     effort = resolve_effort(model)
 
-    prompt_file = repo_root() / "skills" / "slipway" / "prompts" / f"{role}.md"
-    if not prompt_file.is_file():
+    if not isinstance(role, str) or not _SAFE_ROLE_RE.fullmatch(role):
+        raise HeadlessError(f"run-agent: invalid role: {role!r}", exit_code=2, code=400)
+    prompts_dir = (repo_root() / "skills" / "slipway" / "prompts").resolve()
+    prompt_file = (prompts_dir / f"{role}.md").resolve()
+    if not prompt_file.is_relative_to(prompts_dir) or not prompt_file.is_file():
         raise HeadlessError(f"run-agent: role prompt not found: {prompt_file}", exit_code=2, code=400)
     role_prompt = prompt_file.read_text(encoding="utf-8")
 
@@ -108,6 +111,7 @@ def run_headless_agent(
     env = {**os.environ, "SLIPWAY_SANDBOXED": "1"}
     env_backup = _backup_env_files(wt)
     sandbox_tmp: Path | None = None
+    restored: list[str] = []
 
     try:
         if runtime in ("ollama", "codex", "gemini"):
@@ -208,6 +212,7 @@ def run_headless_agent(
             )
 
         normalize_result_file(out_path, runtime, resolved_model)
+    finally:
         restored = _restore_env_files(wt, env_backup)
         if restored:
             print(
@@ -215,8 +220,6 @@ def run_headless_agent(
                 file=sys.stderr,
             )
             _record_env_restored(out_path, restored)
-    finally:
-        shutil.rmtree(env_backup, ignore_errors=True)
         if sandbox_tmp is not None:
             sandbox_tmp.unlink(missing_ok=True)
 

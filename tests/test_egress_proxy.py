@@ -174,7 +174,7 @@ def test_seatbelt_profile_network_modes_fail_closed(tmp_path: Path) -> None:
         worktree=wt, ticket_dir=tdir, network_mode="proxy", proxy_port=43210
     )
     assert "(deny network*)" in proxy_sb
-    assert '(allow network-outbound (remote ip "localhost:43210"))' in proxy_sb
+    assert '(allow network-outbound (remote tcp "localhost:43210"))' in proxy_sb
 
 
 async def test_run_proxied_sandboxed_provider_fails_closed_when_proxy_fails(

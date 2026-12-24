@@ -18,6 +18,7 @@ from typing import Any
 
 from slipway import SlipwayError
 from slipway.config import get_config, is_repo, repo_path, slipway_dir
+from slipway.docs import is_test_home
 from slipway.git.pr import list_review_threads
 from slipway.keys import is_real_ticket, is_valid_branch
 from slipway.state import read_state
@@ -50,16 +51,19 @@ def merge_pr(
     cfg = get_config()
     mt = cfg["mergeTarget"]
 
-    stop_file = Path(os.environ.get("SLIPWAY_GUARD_STOP_FILE") or (slipway_dir() / "STOP"))
+    env_stop = os.environ.get("SLIPWAY_GUARD_STOP_FILE") if is_test_home() else None
+    stop_file = Path(env_stop or (slipway_dir() / "STOP"))
     if stop_file.exists():
         raise SlipwayError("REFUSE: kill switch ~/.slipway/STOP present", code=409)
+    if (slipway_dir() / key / "STOP").exists():
+        raise SlipwayError(f"REFUSE: ticket {key} is stopped (~/.slipway/{key}/STOP)", code=409)
 
     wt_root = Path(cfg["worktrees"]).resolve()
     try:
         if Path.cwd().resolve().is_relative_to(wt_root):
             raise SlipwayError("REFUSE: slipway merge must not run from an agent worktree", code=403)
-    except OSError:
-        pass
+    except OSError as exc:
+        raise SlipwayError(f"REFUSE: cannot verify working directory: {exc}", code=403) from exc
 
     me_proc = subprocess.run(
         ["gh", "api", "user", "--jq", ".login"],
@@ -88,6 +92,8 @@ def merge_pr(
     if not pr:
         raise SlipwayError(f"REFUSE: no PR number to {mt} (state or --pr)", code=400)
     pr_int = int(pr)
+    if pr_int <= 0:
+        raise SlipwayError(f"REFUSE: invalid PR number {pr_int}", code=400)
 
     view = _run_gh(
         src,
@@ -96,7 +102,7 @@ def merge_pr(
             "view",
             str(pr_int),
             "--json",
-            "number,state,isDraft,baseRefName,headRefName,reviewDecision,mergeable,latestReviews,statusCheckRollup,url",
+            "number,state,isDraft,baseRefName,headRefName,headRefOid,reviewDecision,mergeable,latestReviews,statusCheckRollup,url",
         ],
     )
     if view.returncode != 0:
@@ -167,7 +173,7 @@ def merge_pr(
         if isinstance(c, dict)
         and (
             (c.get("status") or "COMPLETED") != "COMPLETED"
-            or (c.get("conclusion") or c.get("state") or "SUCCESS") not in _GREEN_CONCLUSIONS
+            or (c.get("conclusion") or c.get("state") or "") not in _GREEN_CONCLUSIONS
         )
     ]
     record(
@@ -218,7 +224,11 @@ def merge_pr(
     if not all_ok or dry_run:
         return result
 
-    merged = _run_gh(src, ["pr", "merge", str(pr_int), "--squash"])
+    merge_args = ["pr", "merge", str(pr_int), "--squash"]
+    head_oid = str(j.get("headRefOid") or "").strip()
+    if head_oid:
+        merge_args.extend(["--match-head-commit", head_oid])
+    merged = _run_gh(src, merge_args)
     if merged.returncode != 0:
         raise SlipwayError(f"FAIL: gh pr merge returned an error: {merged.stderr.strip()}", code=502)
 

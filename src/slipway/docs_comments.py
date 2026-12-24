@@ -5,14 +5,17 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import re
 import secrets
 from pathlib import Path
 from typing import Any
 
 from slipway.docs_images import _check_attachments, _dir_of, http_error
 from slipway.md import normalize, plain_text
+from slipway.state_atomic import update_json
 
 KINDS: tuple[str, ...] = ("change", "question", "suggestion")
+_SAFE_DOC_RE = re.compile(r"^(?:refined|spec|plan(?:-[A-Za-z0-9._-]+)?)$")
 
 
 def _iso_now() -> str:
@@ -37,12 +40,22 @@ def _write_json(path: Path, value: Any) -> None:
     os.replace(tmp, path)
 
 
+def _validate_review_doc(key: str, doc: str, suffix: str) -> Path:
+    if not isinstance(doc, str) or not _SAFE_DOC_RE.fullmatch(doc) or ".." in doc:
+        raise http_error(400, "bad document")
+    review_dir = (_dir_of(key) / "review").resolve()
+    target = (review_dir / f"{doc}{suffix}").resolve()
+    if not target.is_relative_to(review_dir):
+        raise http_error(400, "bad document")
+    return _dir_of(key) / "review" / f"{doc}{suffix}"
+
+
 def _comments_file(key: str, doc: str) -> Path:
-    return _dir_of(key) / "review" / f"{doc}.json"
+    return _validate_review_doc(key, doc, ".json")
 
 
 def _replies_file(key: str, doc: str) -> Path:
-    return _dir_of(key) / "review" / f"{doc}.replies.json"
+    return _validate_review_doc(key, doc, ".replies.json")
 
 
 def _read_comments(key: str, doc: str) -> list[dict[str, Any]]:
@@ -159,9 +172,12 @@ def add_comment(
     if images:
         comment["attachments"] = images
 
-    all_comments = _read_comments(key, doc)
-    all_comments.append(comment)
-    _write_json(_comments_file(key, doc), {"comments": all_comments})
+    def _append(cur: Any) -> dict[str, Any]:
+        items = list(cur.get("comments", [])) if isinstance(cur, dict) and isinstance(cur.get("comments"), list) else []
+        items.append(comment)
+        return {"comments": items}
+
+    update_json(_comments_file(key, doc), _append)
     return comment
 
 
@@ -174,41 +190,47 @@ def edit_comment(
     remove: bool = False,
 ) -> dict[str, bool]:
     """Edit or delete a reviewer's own open comment."""
-    all_comments = _read_comments(key, doc)
-    idx = next((i for i, c in enumerate(all_comments) if c.get("id") == comment_id), -1)
-    if idx < 0:
-        raise http_error(404, "no such comment")
-    existing = all_comments[idx]
-    if existing.get("by") != by:
-        raise http_error(403, "you can only change your own comments")
-    if _with_replies(key, doc, [existing])[0]["status"] != "open":
-        raise http_error(409, "the agent already answered it; add a new comment instead")
+    def _mutate(cur: Any) -> dict[str, Any]:
+        all_comments = (
+            list(cur.get("comments", []))
+            if isinstance(cur, dict) and isinstance(cur.get("comments"), list)
+            else []
+        )
+        idx = next((i for i, c in enumerate(all_comments) if c.get("id") == comment_id), -1)
+        if idx < 0:
+            raise http_error(404, "no such comment")
+        existing = all_comments[idx]
+        if existing.get("by") != by:
+            raise http_error(403, "you can only change your own comments")
+        if _with_replies(key, doc, [existing])[0]["status"] != "open":
+            raise http_error(409, "the agent already answered it; add a new comment instead")
 
-    if remove:
-        all_comments.pop(idx)
-    else:
-        raw_text = payload.get("text")
-        body = str(existing.get("text", "") if raw_text is None else raw_text).strip()
-        if "attachments" in payload:
-            images = _check_attachments(key, payload.get("attachments"))
+        if remove:
+            all_comments.pop(idx)
         else:
-            images = existing.get("attachments") or []
-        if (not body and not images) or len(body) > 4000:
-            raise http_error(400, "comment must be 1–4000 characters, or an image")
-        kind = payload.get("kind")
-        if kind and kind not in KINDS:
-            raise http_error(400, "bad kind")
-        updated = {
-            **existing,
-            "text": body,
-            "kind": kind or existing.get("kind"),
-            "editedAt": _iso_now(),
-        }
-        if images:
-            updated["attachments"] = images
-        else:
-            updated.pop("attachments", None)
-        all_comments[idx] = updated
+            raw_text = payload.get("text")
+            body = str(existing.get("text", "") if raw_text is None else raw_text).strip()
+            if "attachments" in payload:
+                images = _check_attachments(key, payload.get("attachments"))
+            else:
+                images = existing.get("attachments") or []
+            if (not body and not images) or len(body) > 4000:
+                raise http_error(400, "comment must be 1–4000 characters, or an image")
+            kind = payload.get("kind")
+            if kind and kind not in KINDS:
+                raise http_error(400, "bad kind")
+            updated = {
+                **existing,
+                "text": body,
+                "kind": kind or existing.get("kind"),
+                "editedAt": _iso_now(),
+            }
+            if images:
+                updated["attachments"] = images
+            else:
+                updated.pop("attachments", None)
+            all_comments[idx] = updated
+        return {"comments": all_comments}
 
-    _write_json(_comments_file(key, doc), {"comments": all_comments})
+    update_json(_comments_file(key, doc), _mutate)
     return {"ok": True}

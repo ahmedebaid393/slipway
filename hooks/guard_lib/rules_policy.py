@@ -7,6 +7,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 from collections.abc import Callable
 from typing import Any
 
@@ -24,6 +25,7 @@ from .config import (
     SANDBOX_KEY,
     SYSTEM_PATH,
     WT_ROOT,
+    WT_ROOT_REAL,
     _k,
     is_sandbox_allowed_write,
     slipway_dir,
@@ -50,13 +52,18 @@ def stopped_ticket(cwd: str, session: str) -> str | None:
     except OSError:
         return None
     real = os.path.realpath(cwd) if cwd else ""
+    fold = (lambda s: s.lower()) if sys.platform == "darwin" else (lambda s: s)
+    freal = fold(real)
+    roots = (fold(WT_ROOT), fold(WT_ROOT_REAL))
     for key in keys:
         if session and session in registered_sessions(key):
             return key
-        if real.startswith(WT_ROOT + os.sep) and os.path.basename(real.rstrip(os.sep)) == key:
-            return key
-        if re.search(re.escape(WT_ROOT) + r"/[^/]+/" + re.escape(key) + r"(/|$)", real):
-            return key
+        fkey = fold(key)
+        for root in roots:
+            if freal.startswith(root + os.sep) and os.path.basename(freal.rstrip(os.sep)) == fkey:
+                return key
+            if re.search(re.escape(root) + r"/[^/]+/" + re.escape(fkey) + r"(/|$)", freal):
+                return key
     return None
 
 
@@ -98,9 +105,11 @@ def check_sandbox(tool: str, tin: dict[str, Any], cwd: str, session: str = "") -
     if tool.startswith("mcp__"):
         decide("deny", "sandbox ticket: no Jira or other MCP calls")
     if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
-        path = os.path.abspath(os.path.join(cwd, os.path.expanduser(tin.get("file_path") or tin.get("notebook_path") or "")))
-        if not is_sandbox_allowed_write(path):
-            decide("deny", f"sandbox ticket: writes only inside ~/.slipway/SBX-<n>/ or /tmp, not {path}")
+        raw_p = os.path.join(cwd, os.path.expanduser(tin.get("file_path") or tin.get("notebook_path") or ""))
+        abs_p = os.path.abspath(raw_p)
+        real_p = os.path.realpath(abs_p)
+        if not (is_sandbox_allowed_write(abs_p) and is_sandbox_allowed_write(real_p)):
+            decide("deny", f"sandbox ticket: writes only inside ~/.slipway/SBX-<n>/ or /tmp, not {abs_p}")
     if tool != "Bash":
         return
     cmd = tin.get("command", "")
@@ -111,24 +120,25 @@ def check_sandbox(tool: str, tin: dict[str, Any], cwd: str, session: str = "") -
             args = args[1:]
         if not args:
             continue
-        if args[0] == "git":
+        prog = os.path.basename(args[0])
+        if prog == "git":
             rest = list(args[1:])
-            if "-C" in rest:  # drop the -C <dir> pair
+            if "-C" in rest:
                 i = rest.index("-C")
                 rest = rest[:i] + rest[i + 2:]
             words = [a for a in rest if not a.startswith("-") and not a.startswith("#")]
             sub = "branch --show-current" if words[:1] == ["branch"] and "--show-current" in rest else (words[0] if words else "")
-            if sub not in GIT_READ:
+            if sub not in GIT_READ or any(a.startswith("--output") for a in rest):
                 decide("deny", f"sandbox ticket: git {sub or '(no subcommand)'} is not a read")
-        if args[0] == "gh":
-            joined = " ".join(args)
+        if prog == "gh":
+            joined = " ".join([prog, *args[1:]])
             read = re.match(r"gh (pr (view|list|checks|diff)|issue (view|list)|repo view|run (view|list)|auth status)\b", joined)
             api_get = args[1:2] == ["api"] and not re.search(
-                r"(-X|--method)\s*(POST|PUT|PATCH|DELETE)|\s-(f|F)\s|--field|--raw-field|--input", joined
+                r"(-X|--method)[=\s]*(POST|PUT|PATCH|DELETE)|\s-(f|F)\s|--field|--raw-field|--input", joined
             )
             if not (read or api_get):
                 decide("deny", "sandbox ticket: GitHub is read-only")
-        if args[0] in ("curl", "wget") and re.search(
+        if prog in ("curl", "wget") and re.search(
             r"\s(-X\s*(POST|PUT|PATCH|DELETE)|-d|--data\S*|-F|--form)(\s|$)", " " + " ".join(args)
         ):
             decide("deny", "sandbox ticket: no network writes")
@@ -140,7 +150,7 @@ def sandbox_shell_writes(cmd: str, cwd: str) -> None:
     targets are redirects, tee and the operands of file commands (echo/printf text is not a target). A script
     (python -, node -e, a heredoc, ...) may run only from an allowed folder and may not name a path outside it."""
     def allowed(x: str) -> bool:
-        return is_sandbox_allowed_write(x)
+        return is_sandbox_allowed_write(x) and is_sandbox_allowed_write(os.path.realpath(x))
 
     def deny(why: str) -> None:
         decide("deny", f"sandbox ticket: {why}")

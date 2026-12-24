@@ -76,8 +76,14 @@ def image_file(key: str, img_id: str) -> dict[str, Any] | None:
     sid = str(img_id)
     if not ATTACH_RE.fullmatch(sid):
         return None
-    target = _attach_dir(key) / sid
-    if not target.is_file():
+    attach_dir = _attach_dir(key)
+    target = attach_dir / sid
+    try:
+        if target.is_symlink() or not target.is_file():
+            return None
+        if not target.resolve().is_relative_to(attach_dir.resolve()):
+            return None
+    except OSError:
         return None
     ext = sid.rsplit(".", 1)[-1]
     return {"file": str(target), "path": target, "type": IMAGE_TYPES[ext]}

@@ -22,7 +22,7 @@ def from_cursor(data: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
         tool = "mcp__cursor__" + tool[4:]
     tool = CURSOR_TOOLS.get(tool, tool)
     if tool in ("Edit", "Write", "Read") and not tin.get("file_path"):
-        tin["file_path"] = tin.get("path") or tin.get("target_file") or ""
+        tin["file_path"] = tin.get("filePath") or tin.get("path") or tin.get("target_file") or ""
     if tool == "NotebookEdit" and not tin.get("notebook_path"):
         tin["notebook_path"] = tin.get("target_notebook") or ""
     if tool in ("Grep", "Glob"):

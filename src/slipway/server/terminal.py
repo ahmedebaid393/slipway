@@ -133,7 +133,6 @@ class TerminalManager:
             )
         except Exception:
             os.close(master_fd)
-            os.close(slave_fd)
             raise
         finally:
             try:

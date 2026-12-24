@@ -13,6 +13,7 @@ from .config import (
     BASH_GUARDED,
     BASH_WRITE,
     HARMLESS_REDIRECT,
+    HOME,
     HUMAN_ONLY,
     KEY_IN,
     LOCK_TAKEOVER_CMD,
@@ -24,7 +25,7 @@ from .config import (
 )
 from .cursor_map import from_cursor
 from .output import allow, decide, escalate, in_slipway
-from .rules_files import check_file, check_protected_writes, check_ui_token
+from .rules_files import check_file, check_protected_writes, check_search, check_ui_token
 from .rules_git import check_gh, check_git
 from .rules_mcp import check_atlassian
 from .rules_policy import check_lock, check_sandbox, stopped_ticket
@@ -67,7 +68,7 @@ def is_allowed_host(authority: str, allowed_hosts: tuple[str, ...] = ALLOWED_HOS
 
 
 def check_bash(cmd: str, cwd: str, slipway: bool) -> None:
-    if re.search(r"security\s+find-(generic|internet)-password[^|;&]*\s-w", cmd):
+    if re.search(r"security\s+(?:find-(?:generic|internet)-password[^|;&]*\s-w|dump-keychain)", cmd):
         decide("deny", "reading Keychain secrets is reserved for the apiKeyHelper")
     if re.search(r"\bSLIPWAY_LOCK_(OWNER|PID)=", cmd):
         decide("deny", "an agent never sets the run lock's owner")
@@ -80,15 +81,25 @@ def check_bash(cmd: str, cwd: str, slipway: bool) -> None:
     for seg in re.split(r"[|;&\n]+", cmd):
         if not re.search(r"\b(?:curl|wget)\b", seg):
             continue
-        for url_auth in re.findall(r"https?://([^/\s?#\'\"\\]+)", seg):
+        matched_urls = re.findall(r"https?://([^/\s?#\'\"\\]+)", seg, re.IGNORECASE)
+        for url_auth in matched_urls:
             if not is_allowed_host(url_auth):
                 escalate(slipway, f"network call to non-allowlisted host {_normalize_host(url_auth) or url_auth}")
+        if not matched_urls:
+            for tok in re.findall(r"(?:^|\s)([A-Za-z0-9.-]+\.[A-Za-z]{2,}(?::\d+)?(?:/\S*)?)", seg):
+                host_part = tok.split("/", 1)[0]
+                if not is_allowed_host(host_part):
+                    escalate(slipway, f"network call to non-allowlisted host {_normalize_host(host_part) or host_part}")
     secret_cmd_re = re.compile(
-        r"(?:\b(?:cat|less|head|tail|more|cp|mv|ln|base64|grep|sed|awk|source|strings|xxd|od|hexdump|nl|tac|rev|sort|uniq|tar|zip|gzip|python3?|node|perl|ruby)\b|<\s*)",
+        r"(?:\b(?:cat|less|head|tail|more|cp|mv|ln|base64|grep|egrep|fgrep|rg|sed|awk|source|strings|xxd|od|hexdump|nl|tac|rev|sort|uniq|tar|zip|gzip|diff|cut|dd|rsync|install|jq|tr|python3?|node|perl|ruby|bash|sh|zsh)\b|(?:^|\s)\.\s|<\s*)",
         re.IGNORECASE,
     )
+    home_pat = re.escape(HOME)
     secret_token_re = re.compile(
-        r"(?:^|[\s'\"(=<])((?:[^\s'\"(=<]*/)?(?:\.(?:env|npmrc)(?:\.[\w.-]+)?|\.envrc)|(?:~|\$HOME)/\.(?:aws|ssh)/[^\s'\")]*)(?=[\s'\")]|$)",
+        r"(?:^|[\s'\"(=<])("
+        r"(?:[^\s'\"(=<]*/)?(?:\.(?:env|npmrc)(?:\.[\w.*?\[\]{}-]+|[*?\[])?|\.envrc|\.netrc|\.git-credentials)"
+        r"|(?:~|\$HOME|\$\{HOME\}|" + home_pat + r")/(?:\.(?:aws|ssh)|\.config/gh|Library/Keychains)(?:/[^\s'\")]*)?"
+        r")(?=[\s'\")]|$)",
         re.IGNORECASE,
     )
     seg_cwd = cwd
@@ -106,10 +117,14 @@ def check_bash(cmd: str, cwd: str, slipway: bool) -> None:
                 seg_rel = os.path.normpath(os.path.join(seg_rel, tdir)) if seg_rel is not None else None
         if not secret_cmd_re.search(seg):
             continue
-        for path in secret_token_re.findall(seg):
+        unquoted_seg = re.sub(r'""|\'\'|\\(?=[^\s])', "", seg)
+        found_paths = list(dict.fromkeys(secret_token_re.findall(seg) + secret_token_re.findall(unquoted_seg)))
+        for path in found_paths:
+            if any(ch in path for ch in "*?[{"):
+                escalate(slipway, f"reading or copying secrets via glob ({path})")
             check_path = path
             check_base = seg_cwd
-            if seg_rel and not os.path.isabs(os.path.expanduser(path)) and not path.startswith(("$HOME", "~")):
+            if seg_rel and not os.path.isabs(os.path.expanduser(path)) and not path.startswith(("$HOME", "${HOME}", "~")):
                 check_path = os.path.join(seg_rel, path)
                 check_base = cwd
             if not is_tracked_env(check_path, check_base):
@@ -141,7 +156,10 @@ def check_bash(cmd: str, cwd: str, slipway: bool) -> None:
             check_git(args, workdir, slipway or in_slipway(workdir))
         elif prog == "gh":
             check_gh(args)
-        elif prog in ("claude", "agent") and any(a in ("-p", "--print") for a in args[1:]) and (slipway or KEY_IN.search(cmd)):
+        elif (
+            (prog in ("claude", "agent", "gemini") and any(a in ("-p", "--print") for a in args[1:]))
+            or (prog == "codex" and "exec" in args[1:])
+        ) and (slipway or KEY_IN.search(cmd)):
             decide("deny", "headless agents start only through slipway run-agent / slipway review (which enforce sandboxing and round limits)")
 
 
@@ -171,6 +189,8 @@ def run_main() -> None:
         raw_p = os.path.expanduser(path)
         abs_p = os.path.abspath(raw_p if os.path.isabs(raw_p) else os.path.join(cwd, raw_p))
         check_file(tool, abs_p, slipway or in_slipway(abs_p), cwd=cwd)
+    elif tool in ("Grep", "Glob"):
+        check_search(tool, tin, cwd, slipway)
     elif tool.startswith(("mcp__atlassian__", "mcp__cursor__")):
         check_atlassian(tool, tin)
     allow()
@@ -181,9 +201,9 @@ def run_entrypoint() -> None:
         run_main()
     except SystemExit:
         raise
-    except Exception as exc:  # noqa: BLE001 - fail closed inside /slipway worktrees, open elsewhere
+    except Exception as exc:  # noqa: BLE001 - fail closed on Cursor, bad JSON, or inside /slipway worktrees
         try:
-            if in_slipway(output.CTX.get("cwd") or os.getcwd()):
+            if output.CURSOR or isinstance(exc, ValueError) or in_slipway(output.CTX.get("cwd") or os.getcwd()):
                 decide("deny", f"guard error, failing closed: {exc}")
             allow()
         finally:

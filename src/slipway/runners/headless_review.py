@@ -130,6 +130,7 @@ def run_bundled_review(
                 env=env,
                 out_path=out_path,
                 timeout_seconds=timeout_seconds,
+                read_only=True,
             )
         elif runtime == "cursor":
             try:
@@ -239,7 +240,7 @@ def run_bundled_review(
                     "--permission-mode",
                     "default",
                     "--disallowedTools",
-                    "Edit,Write,NotebookEdit",
+                    "Edit,Write,MultiEdit,NotebookEdit,Bash",
                     "--settings",
                     str(sandbox_tmp),
                     "--output-format",

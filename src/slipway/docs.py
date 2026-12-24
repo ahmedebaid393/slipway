@@ -62,6 +62,7 @@ from slipway.docs_images import (
     save_image,
 )
 from slipway.md import parse_blocks
+from slipway.state_atomic import update_json
 
 __all__ = [
     "ATTACH_RE",
@@ -196,32 +197,37 @@ def versions(key: str, doc: str) -> list[dict[str, Any]]:
     d = _dir_of(key)
     doc_file = d / f"{doc}.md"
     meta_file = d / "versions" / f"{doc}.json"
-    ver_list: list[dict[str, Any]] = _read_json(meta_file, [])
-    if not isinstance(ver_list, list):
-        ver_list = []
 
     try:
-        text = doc_file.read_text(encoding="utf-8")
+        if doc_file.is_symlink() or not doc_file.resolve().is_relative_to(d.resolve()):
+            raise http_error(400, "bad document")
+        raw_bytes = doc_file.read_bytes()
+        text = raw_bytes.decode("utf-8", errors="replace")
     except OSError:
+        existing = _read_json(meta_file, [])
+        return existing if isinstance(existing, list) else []
+
+    content_hash = _sha256_hex(raw_bytes)
+    try:
+        mtime = doc_file.stat().st_mtime
+        at = (
+            datetime.datetime.fromtimestamp(mtime, tz=datetime.UTC)
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z")
+        )
+    except OSError:
+        at = _iso_now()
+
+    def _update_versions(cur: Any) -> list[dict[str, Any]]:
+        ver_list = list(cur) if isinstance(cur, list) else []
+        if not ver_list or ver_list[-1].get("hash") != content_hash:
+            v_num = (int(ver_list[-1].get("v", 0)) if ver_list else 0) + 1
+            meta_file.parent.mkdir(parents=True, exist_ok=True)
+            (d / "versions" / f"{doc}.v{v_num}.md").write_text(text, encoding="utf-8")
+            ver_list.append({"v": v_num, "hash": content_hash, "at": at})
         return ver_list
 
-    content_hash = _sha256_hex(text)
-    if not ver_list or ver_list[-1].get("hash") != content_hash:
-        v_num = (int(ver_list[-1].get("v", 0)) if ver_list else 0) + 1
-        try:
-            mtime = doc_file.stat().st_mtime
-            at = (
-                datetime.datetime.fromtimestamp(mtime, tz=datetime.UTC)
-                .isoformat(timespec="milliseconds")
-                .replace("+00:00", "Z")
-            )
-        except OSError:
-            at = _iso_now()
-        meta_file.parent.mkdir(parents=True, exist_ok=True)
-        (d / "versions" / f"{doc}.v{v_num}.md").write_text(text, encoding="utf-8")
-        ver_list.append({"v": v_num, "hash": content_hash, "at": at})
-        _write_json(meta_file, ver_list)
-    return ver_list
+    return update_json(meta_file, _update_versions)
 
 
 def _version_text(key: str, doc: str, v: int) -> str | None:

@@ -51,6 +51,7 @@ def _host(url: Any) -> str | None:
 
 
 WT_ROOT = os.path.abspath(os.path.expanduser(CONFIG.get("worktrees") or os.path.join(HOME, "slipway-wt")))
+WT_ROOT_REAL = os.path.realpath(WT_ROOT)
 # the slipway repo (wherever it was cloned): hooks/guard_lib/config.py sits two levels under the repo root
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 REPO_NAME = os.path.basename(REPO_ROOT)
@@ -73,8 +74,9 @@ ALLOWED_HOSTS = tuple(h for h in (
 SECRET_PATHS = (
     re.compile(r"(^|/)\.env(\.[^/]*)?$", re.IGNORECASE),
     re.compile(r"(^|/)\.envrc$", re.IGNORECASE),
-    re.compile(r"(^|/)\.npmrc$"),
-    re.compile(r"^" + re.escape(HOME) + r"/\.(aws|ssh)/"),
+    re.compile(r"(^|/)\.npmrc$", re.IGNORECASE),
+    re.compile(r"(^|/)\.(netrc|git-credentials)$", re.IGNORECASE),
+    re.compile(r"^" + re.escape(HOME) + r"/(\.(aws|ssh)|\.config/gh|Library/Keychains)(/|$)", re.IGNORECASE),
 )
 # Explicitly approved placeholder-only templates; git tracking alone NEVER implies safety.
 APPROVED_ENV_TEMPLATES = frozenset({
@@ -136,6 +138,7 @@ def is_approved_env_template(path: str, cwd: str | None = None) -> bool:
             if os.path.islink(cur):
                 return False
     else:
+        checked_root = False
         for root_cand in (os.path.normpath(base_dir), real_base):
             if norm.startswith(root_cand + os.sep):
                 cur = root_cand
@@ -145,7 +148,13 @@ def is_approved_env_template(path: str, cwd: str | None = None) -> bool:
                     cur = os.path.join(cur, part)
                     if os.path.islink(cur):
                         return False
+                checked_root = True
                 break
+        if not checked_root:
+            parent_norm = os.path.normpath(os.path.dirname(norm))
+            parent_real = os.path.realpath(parent_norm)
+            if parent_real != parent_norm and parent_real != "/private" + parent_norm:
+                return False
 
     return True
 
@@ -160,35 +169,36 @@ def slipway_dir() -> str:
 
 
 PROTECTED_EDIT_PATHS = (
-    re.compile(r"(^|/)\.github/"), re.compile(r"(^|/)\.aws/"),
-    re.compile(r"(^|/)\.claude/settings(\.local)?\.json$"),
-    re.compile(r"^" + re.escape(HOME) + r"/\.claude/hooks/"),
-    # the slipway repo holds the real hook, settings and sandbox files (~/.claude only links to them)
-    re.compile(r"^" + re.escape(REPO_ROOT) + r"/(hooks|settings)/"),
-    re.compile(r"(^|/)skills/slipway/settings/"),
-    re.compile(r"^" + re.escape(CONFIG_FILE) + r"$"),
-    # Cursor's hooks, sandbox and CLI settings (~/.cursor/ and the per-worktree .cursor/sandbox.json)
-    re.compile(r"(^|/)\.cursor/(hooks\.json|hooks/|sandbox\.json|cli-config\.json|cli\.json)"),
+    re.compile(r"(^|/)\.github/", re.IGNORECASE),
+    re.compile(r"(^|/)\.aws/", re.IGNORECASE),
+    re.compile(r"(^|/)\.claude/settings(\.local)?\.json$", re.IGNORECASE),
+    re.compile(r"^" + re.escape(HOME) + r"/\.claude/hooks/", re.IGNORECASE),
+    re.compile(r"^" + re.escape(REPO_ROOT) + r"/(hooks|settings)/", re.IGNORECASE),
+    re.compile(r"(^|/)skills/slipway/settings/", re.IGNORECASE),
+    re.compile(r"^" + re.escape(CONFIG_FILE) + r"$", re.IGNORECASE),
+    re.compile(r"(^|/)\.cursor/(hooks\.json|hooks/|sandbox\.json|cli-config\.json|cli\.json)", re.IGNORECASE),
 )
-# written only by Slipway on the user's behalf (agents reply in review/<doc>.replies.json)
-# also STOP (a stopped ticket can't unstop itself) and sessions.json (a run can't unregister itself from its ticket)
-HUMAN_ONLY = re.compile(_k(
-    r"(^|/)\.slipway/(((PROJ|SBX)-\d+/(approvals\.json|override\.json|run\.lock|STOP|sessions\.json"
-    r"|review/(?![^\s'\"/]*\.replies\.json)[^\s'\"/]+\.json|review/attachments(/|\b)))"
-    r"|coordinator/allow-always\.json|STOP(?=$|[\s'\"/;|&]))"
-))
-# Slipway's launch token (~/.slipway/.ui-token): named directly, as a dotfile glob in ~/.slipway, or read by a recursive
-# search / copy of ~/.slipway itself, or ~ or / as a whole (Grep, Glob and shell alike)
-UI_TOKEN = re.compile(r"\.ui-token|\.slipway/\.[^\s/'\"]*[*?\[]|\.slipway/\*")
+HUMAN_ONLY = re.compile(
+    _k(
+        r"(^|/)\.slipway/(((PROJ|SBX)-\d+/(approvals\.json|override\.json|run\.lock|STOP|sessions\.json"
+        r"|waiting\.json|transcripts(/|\b)"
+        r"|review/(?![^\s'\"/]*\.replies\.json)[^\s'\"/]+\.json|review/attachments(/|\b)))"
+        r"|coordinator/allow-always\.json|STOP(?=$|[\s'\"/;|&]))"
+    ),
+    re.IGNORECASE,
+)
+UI_TOKEN = re.compile(r"\.ui-token|\.slipway/\.[^\s/'\"]*[*?\[]|\.slipway/\*", re.IGNORECASE)
 SLIPWAY_ROOT = os.path.join(HOME, ".slipway")
-TOKEN_ANCESTORS = {SLIPWAY_ROOT, HOME, os.path.dirname(HOME), "/"}
+TOKEN_ANCESTORS = {SLIPWAY_ROOT, os.path.realpath(SLIPWAY_ROOT), HOME, os.path.realpath(HOME), os.path.dirname(HOME), "/"}
 RECURSIVE_READ = re.compile(
     r"\b(grep|egrep|rg|ag|ack|find|tar|zip|cp|rsync)\b[^|;&]*?\s(-[a-zA-Z]*[rRa][a-zA-Z]*\s+[^|;&]*)?"
-    r"(~|\$HOME|" + re.escape(HOME) + r")(/\.slipway)?/?(\s|$)"
+    r"(~|\$HOME|" + re.escape(HOME) + r")(/\.slipway)?/?(\s|$)",
+    re.IGNORECASE,
 )
 SLIPWAY_UI_WRITE_API = re.compile(
-    r"(127\.0\.0\.1|localhost)(:\d+)?/api/"
-    r"(gate|comment|kill-switch|run|runtime|models|answer|open|my-tickets|attach|terms?|lock-takeover|override)"
+    r"(127\.0\.0\.1|localhost)(:\d+)?/+api/"
+    r"(gate|comment|kill-switch|run|runtime|models|answer|open|my-tickets|attach|terms?|lock-takeover|override)",
+    re.IGNORECASE,
 )
 # redirects that write nothing anyone cares about (stderr into stdout, output thrown away)
 HARMLESS_REDIRECT = re.compile(r"\d*>&\d+|&>\s*/dev/null|\d*>>?\s*/dev/null")
@@ -209,10 +219,19 @@ GIT_READ = {"status", "log", "diff", "show", "rev-parse", "ls-files", "grep", "b
             "describe", "cat-file", "rev-list", "merge-base", "ls-tree", "shortlog"}
 # state.json and log.md of a ticket are written only through `slipway state` (or legacy slipway-state.sh): atomic, checked;
 # the human-only files above are written only by the user in Slipway. Reads are fine.
-STATE_FILES = re.compile(_k(r"(^|/)\.slipway/(PROJ|SBX)-\d+/(state\.json|log\.md)(?![\w.-])"))
-OWNED_FILES = re.compile(_k(r"(^|/)\.slipway/(PROJ|SBX)-\d+/(state\.json|log\.md|approvals\.json|override\.json|run\.lock)(?![\w.-])"))
-BARE_FILES = re.compile(r"(?<![\w./-])(state\.json|log\.md|approvals\.json|override\.json|run\.lock)(?![\w.-])")
-TICKET_DIR = re.compile(_k(r"(^|/)\.slipway/(PROJ|SBX)-\d+/?$"))
+STATE_FILES = re.compile(_k(r"(^|/)\.slipway/(PROJ|SBX)-\d+/(state\.json|log\.md)(?![\w.-])"), re.IGNORECASE)
+OWNED_FILES = re.compile(
+    _k(
+        r"(^|/)\.slipway/(PROJ|SBX)-\d+/"
+        r"(state\.json|log\.md|approvals\.json|override\.json|run\.lock|STOP|sessions\.json|waiting\.json)(?![\w.-])"
+    ),
+    re.IGNORECASE,
+)
+BARE_FILES = re.compile(
+    r"(?<![\w./-])(state\.json|log\.md|approvals\.json|override\.json|run\.lock|STOP|sessions\.json|waiting\.json)(?![\w.-])",
+    re.IGNORECASE,
+)
+TICKET_DIR = re.compile(_k(r"(^|/)\.slipway/(PROJ|SBX)-\d+/?$"), re.IGNORECASE)
 STATE_MSG = "state.json and log.md are written through slipway state (set / log), never by hand"
 # commands that only read: naming a protected file is fine for them (a redirect or tee is checked separately)
 PURE_READ = {"cat", "head", "tail", "grep", "egrep", "rg", "wc", "ls", "stat", "cut", "sort", "uniq", "diff", "jq",
@@ -248,12 +267,16 @@ MERGE_CMD = re.compile(r"slipway-merge\.sh|\bslipway\s+merge\b")
 LOCK_TAKEOVER_CMD = re.compile(r"\bslipway\s+lock\s+take-?over\b")
 KEY_IN = re.compile(_k(r"\b((?:PROJ|SBX)-\d+)\b"))
 LOCK_STALE_S = 1800
-BASH_WRITE = re.compile(r"(>>?|\bsed\s+-i|\btee\b|\bmv\b|\bcp\b|\brm\b|\bchmod\b|\bln\b|\btruncate\b)")
+BASH_WRITE = re.compile(
+    r"(>>?|\bsed\b[^\n|;&]*\s-i|\btee\b|\bmv\b|\bcp\b|\brm\b|\bchmod\b|\bln\b|\btruncate\b"
+    r"|\bdd\b|\binstall\b|\brsync\b|\bsort\b[^\n|;&]*\s-o|\b(?:python3?|node|perl|ruby)\b)"
+)
 BASH_GUARDED = re.compile(
     r"\.claude/(settings(\.local)?\.json|hooks/)|(^|[\s/'\"])\.(github|aws)/"
     r"|" + re.escape(REPO_NAME) + r"/(hooks|settings)/|skills/slipway/settings/"
     r"|\.claude/slipway\.json"
-    r"|\.cursor/(hooks\.json|hooks/|sandbox\.json|cli-config\.json|cli\.json)"
+    r"|\.cursor/(hooks\.json|hooks/|sandbox\.json|cli-config\.json|cli\.json)",
+    re.IGNORECASE,
 )
 INTERPRETERS = {"python", "python3", "node", "perl", "ruby", "sh", "bash", "zsh"}
 FILE_WRITERS = {"cp", "mv", "ln", "touch", "mkdir", "rm", "truncate", "chmod", "tee", "install", "rsync"}

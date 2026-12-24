@@ -89,9 +89,9 @@ def list_review_threads(repo_dir: str | Path, pr_numbers: list[int]) -> list[dic
             [
                 "api",
                 "graphql",
-                "-F",
+                "-f",
                 f"owner={owner}",
-                "-F",
+                "-f",
                 f"name={name}",
                 "-F",
                 f"pr={int(pr)}",
@@ -121,9 +121,9 @@ def reply_review_thread(repo_dir: str | Path, thread_id: str, body: str) -> str:
         [
             "api",
             "graphql",
-            "-F",
+            "-f",
             f"tid={thread_id}",
-            "-F",
+            "-f",
             f"body={body}",
             "-f",
             f"query={_REPLY_MUTATION}",

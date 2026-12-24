@@ -109,10 +109,70 @@ def is_shell_c(args: list[str]) -> bool:
     )
 
 
+def _extract_substitutions(text: str) -> list[str]:
+    """Extract inner commands from $(...) and backticks `...` outside single quotes."""
+    subs: list[str] = []
+    q: str | None = None
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if q == "'":
+            if c == "'":
+                q = None
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if c == "'" and q is None:
+            q = "'"
+            i += 1
+            continue
+        if c == '"':
+            q = None if q == '"' else '"'
+            i += 1
+            continue
+        if c == "`":
+            j = i + 1
+            while j < n and text[j] != "`":
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                else:
+                    j += 1
+            if j < n:
+                inner = text[i + 1 : j].strip()
+                if inner:
+                    subs.append(inner)
+                i = j + 1
+                continue
+        if c == "$" and i + 1 < n and text[i + 1] == "(":
+            depth_p = 1
+            j = i + 2
+            while j < n and depth_p > 0:
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if text[j] == "(":
+                    depth_p += 1
+                elif text[j] == ")":
+                    depth_p -= 1
+                j += 1
+            inner = text[i + 2 : j - 1 if depth_p == 0 else j].strip()
+            if inner:
+                subs.append(inner)
+            i = j
+            continue
+        i += 1
+    return subs
+
+
 def segments(command: str, depth: int = 0) -> Iterator[list[str]]:
-    """Split a shell command line into simple commands (good enough for policy checks). Wrappers are looked through, and
-    `bash -c '<cmd>'` or `eval <cmd>` also yields the commands inside it (before itself), so the rules see what runs."""
+    """Split a shell command line into simple commands (good enough for policy checks). Wrappers are looked through,
+    command substitutions ($(...) / `...`) and `bash -c` / `eval` yield inner commands before the outer command."""
     for part in split_commands(command):
+        if depth < 4:
+            for sub in _extract_substitutions(part):
+                yield from segments(sub, depth + 1)
         try:
             args = shlex.split(part)
         except ValueError:

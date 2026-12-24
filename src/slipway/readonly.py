@@ -48,17 +48,20 @@ FILTERS = frozenset(
     }
 )
 SECRET_RE = re.compile(
-    r"\.ssh|\.aws|\.gnupg|\.netrc|\.npmrc|(^|/)\.env|\.ui-token|id_rsa|id_ed25519|credentials|Keychains"
+    r"\.ssh|\.aws|\.gnupg|\.netrc|\.npmrc|(^|/)\.env|\.ui-token|id_rsa|id_ed25519|credentials|Keychains",
+    re.IGNORECASE,
 )
 _WORD_RE = re.compile(r'"(?:\\.|[^"])*"|\'[^\']*\'|\S+')
 _SED_PRINT_RE = re.compile(r"^(\d+(,(\d+|\$))?p;?)+$")
 _GIT_DANGEROUS_OPT_RE = re.compile(r"^--output|^--ext-diff$|^--textconv$|^--open-files-in-pager|^-O")
 _ASSIGN_RE = re.compile(r"^([a-zA-Z_][a-zA-Z0-9_]*)=['\"]?([\w./-]+)['\"]?$")
-_VAR_REF_RE = re.compile(r"\$\{?(\w+)")
+_VAR_REF_RE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
 _IDENT_RE = re.compile(r"^[a-z_]\w*$", re.IGNORECASE)
 _STDERR_DISCARD_RE = re.compile(r"\s2>(/dev/null|&1)")
 _DATE_SET_RE = re.compile(r"^-[a-z]*s")
 _OUTPUT_FLAG_RE = re.compile(r"^-[a-z]*o|^--output")
+_RG_EXEC_FLAG_RE = re.compile(r"^--pre(?:$|=|-glob(?:$|=))")
+_SORT_EXEC_FLAG_RE = re.compile(r"^--compress-program(?:$|=)")
 
 _LOG_APPEND_MARKER = "\x00slipway_log_append"
 
@@ -76,11 +79,16 @@ def _split_parts(cmd: str) -> list[str] | None:
             if c == quote:
                 quote = None
                 cur.append(c)
-            elif c == "\\" and quote == '"':
-                cur.append(c)
-                i += 1
-                if i < n:
-                    cur.append(cmd[i])
+            elif quote == '"':
+                if c == "`" or (c == "$" and i + 1 < n and cmd[i + 1] == "("):
+                    return None
+                if c == "\\":
+                    cur.append(c)
+                    i += 1
+                    if i < n:
+                        cur.append(cmd[i])
+                else:
+                    cur.append(c)
             else:
                 cur.append(c)
             i += 1
@@ -122,21 +130,52 @@ def _split_parts(cmd: str) -> list[str] | None:
     return [p for p in out if p]
 
 
-def _extract_words(part: str) -> list[str]:
-    result: list[str] = []
-    for tok in _WORD_RE.findall(part):
-        if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ("'", '"'):
-            result.append(tok[1:-1])
+def _unquote_word(tok: str) -> str:
+    """Strip inline quotes and backslash escapes so partial quoting cannot hide secret paths."""
+    out: list[str] = []
+    q: str | None = None
+    i = 0
+    n = len(tok)
+    while i < n:
+        c = tok[i]
+        if q is not None:
+            if c == q:
+                q = None
+            elif c == "\\" and q == '"' and i + 1 < n:
+                i += 1
+                out.append(tok[i])
+            else:
+                out.append(c)
+        elif c in ("'", '"'):
+            q = c
+        elif c == "\\" and i + 1 < n:
+            i += 1
+            out.append(tok[i])
         else:
-            result.append(tok)
-    return result
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _extract_words(part: str) -> list[str]:
+    return [_unquote_word(tok) for tok in _WORD_RE.findall(part)]
 
 
 def _unknown_var(token: str, known_vars: set[str]) -> bool:
-    for m in _VAR_REF_RE.finditer(token):
-        if m.group(1) not in known_vars:
+    if "$" not in token:
+        return False
+    pos = 0
+    while True:
+        idx = token.find("$", pos)
+        if idx < 0:
+            return False
+        m = _VAR_REF_RE.match(token, idx)
+        if not m:
             return True
-    return False
+        name = m.group(1) or m.group(2)
+        if name not in known_vars:
+            return True
+        pos = m.end()
 
 
 def _git_ok(words: list[str], known_vars: set[str]) -> bool:
@@ -187,7 +226,7 @@ def read_only_shell(command: str | None, key: str | None = None) -> bool:
                 words[0] == "echo"
                 and words[-1] == _LOG_APPEND_MARKER
                 and words.index(_LOG_APPEND_MARKER) == len(words) - 1
-                and not any("$" in w for w in words)
+                and not any("$" in w or "`" in w for w in words)
             )
             if not ok_log:
                 return False
@@ -228,9 +267,18 @@ def read_only_shell(command: str | None, key: str | None = None) -> bool:
                 return False
             continue
         if cmd_name == "sed":
-            if len(words) < 3 or words[1] != "-n" or not _SED_PRINT_RE.fullmatch(words[2]):
+            if (
+                len(words) < 3
+                or words[1] != "-n"
+                or not _SED_PRINT_RE.fullmatch(words[2])
+                or any(w.startswith("-") for w in words[3:])
+            ):
                 return False
             continue
+        if cmd_name == "rg" and any(_RG_EXEC_FLAG_RE.search(w) for w in words[1:]):
+            return False
+        if cmd_name == "sort" and any(_SORT_EXEC_FLAG_RE.search(w) for w in words[1:]):
+            return False
         if cmd_name == "date" and any(_DATE_SET_RE.search(w) for w in words):
             return False
         if cmd_name in ("sort", "uniq") and any(_OUTPUT_FLAG_RE.search(w) for w in words):

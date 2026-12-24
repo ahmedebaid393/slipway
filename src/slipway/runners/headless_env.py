@@ -6,9 +6,7 @@ import asyncio
 import datetime
 import json
 import os
-import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +44,7 @@ def _run_async_provider_headless(
     env: dict[str, str],
     out_path: Path,
     timeout_seconds: int,
+    read_only: bool = False,
 ) -> int:
     """Execute an async multi-provider runner (ollama/codex/gemini) and write its result JSON."""
 
@@ -53,13 +52,13 @@ def _run_async_provider_headless(
         if runtime == "ollama":
             stream = ollama_runner.run_ollama(
                 key=key, prompt=prompt, model=model, cwd=cwd, env=env,
-                timeout_seconds=float(timeout_seconds),
+                timeout_seconds=float(timeout_seconds), read_only=read_only,
             )
         else:
             fn = codex_runner.run_codex if runtime == "codex" else gemini_runner.run_gemini
             stream = run_proxied_sandboxed_provider(
                 runtime=runtime, key=key, prompt=prompt, model=model, cwd=cwd,
-                env=env, runner_fn=fn, timeout_seconds=float(timeout_seconds),
+                env=env, runner_fn=fn, timeout_seconds=float(timeout_seconds), read_only=read_only,
             )
 
         last_result: dict[str, Any] = {
@@ -109,9 +108,9 @@ def _check_kill_switch(caller: str) -> None:
         raise HeadlessError(f"{caller}: kill switch present", exit_code=9, code=409)
 
 
-def _backup_env_files(worktree: Path) -> Path:
-    """Copy `.env*` files (depth <= 3, excluding node_modules) into a temporary backup directory."""
-    backup_dir = Path(tempfile.mkdtemp(prefix="slipway-envbak-"))
+def _backup_env_files(worktree: Path) -> dict[Path, tuple[bytes, int]]:
+    """Snapshot `.env*` files (depth <= 3, excluding node_modules) in memory (no $TMPDIR leaks)."""
+    snapshots: dict[Path, tuple[bytes, int]] = {}
     for root, dirs, files in os.walk(worktree):
         rel_root = Path(root).relative_to(worktree)
         depth = len(rel_root.parts)
@@ -119,32 +118,69 @@ def _backup_env_files(worktree: Path) -> Path:
         if depth > 3:
             continue
         for filename in files:
-            if not filename.startswith(".env"):
+            if not filename.lower().startswith(".env"):
                 continue
             src = Path(root) / filename
-            if not src.is_file() or src.is_symlink():
+            if src.is_symlink() or not src.is_file():
                 continue
-            rel = src.relative_to(worktree)
-            dst = backup_dir / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
-    return backup_dir
+            try:
+                st = src.stat()
+                if st.st_size > 0:
+                    snapshots[src.relative_to(worktree)] = (src.read_bytes(), st.st_mode & 0o777)
+            except OSError:
+                continue
+    return snapshots
 
 
-def _restore_env_files(worktree: Path, backup_dir: Path) -> list[str]:
-    """Restore any non-empty backed-up `.env*` file that became missing or 0-byte after the run."""
+def _has_symlink_component(root: Path, rel: Path) -> bool:
+    cur = root
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return True
+    return False
+
+
+def _restore_env_files(
+    worktree: Path, backup: dict[Path, tuple[bytes, int]] | Path
+) -> list[str]:
+    """Restore any non-empty backed-up `.env*` file safely without following symlinks."""
+    entries: list[tuple[Path, bytes, int]] = []
+    if isinstance(backup, dict):
+        for rel, (data, mode) in backup.items():
+            if data:
+                entries.append((rel, data, mode))
+    else:
+        for root, _, files in os.walk(backup):
+            for filename in files:
+                bak = Path(root) / filename
+                if not bak.is_file() or bak.stat().st_size == 0:
+                    continue
+                entries.append((bak.relative_to(backup), bak.read_bytes(), bak.stat().st_mode & 0o777))
+
     restored: list[str] = []
-    for root, _, files in os.walk(backup_dir):
-        for filename in files:
-            bak = Path(root) / filename
-            if not bak.is_file() or bak.stat().st_size == 0:
-                continue
-            rel = bak.relative_to(backup_dir)
-            target = worktree / rel
-            if not target.exists() or target.stat().st_size == 0:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(bak, target)
-                restored.append(str(rel))
+    wt_real = worktree.resolve()
+    for rel, data, mode in entries:
+        if _has_symlink_component(wt_real, rel.parent):
+            continue
+        target = wt_real / rel
+        if target.is_symlink():
+            target.unlink(missing_ok=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.parent.resolve().is_relative_to(wt_real):
+            continue
+        needs_restore = (not target.exists()) or (target.is_file() and target.stat().st_size == 0)
+        if not needs_restore:
+            continue
+        tmp = target.parent / f".slipway-restore-{os.getpid()}-{rel.name}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode or 0o600)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+            os.replace(tmp, target)
+            restored.append(str(rel))
+        except OSError:
+            tmp.unlink(missing_ok=True)
     return sorted(restored)
 
 

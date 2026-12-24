@@ -32,6 +32,7 @@ async def run_proxied_sandboxed_provider(
     runner_fn: Callable[..., AsyncIterator[dict[str, Any]]],
     abort_event: Any = None,
     timeout_seconds: float | None = None,
+    read_only: bool = False,
     proxy_cls: type[EgressAllowlistProxy] = EgressAllowlistProxy,
 ) -> AsyncIterator[dict[str, Any]]:
     """Launch a Codex/Gemini runner inside Seatbelt + EgressAllowlistProxy (fail-closed)."""
@@ -58,6 +59,7 @@ async def run_proxied_sandboxed_provider(
         sb_text = build_seatbelt_profile(
             worktree=cwd,
             ticket_dir=slipway_dir() / key,
+            read_only=read_only,
             network_mode="proxy",
             proxy_port=proxy.port,
         )

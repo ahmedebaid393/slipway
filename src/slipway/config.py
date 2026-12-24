@@ -189,13 +189,20 @@ def _parse_tracker(raw: dict[str, Any]) -> dict[str, str | None]:
     return {"type": "jira", "project": project, "site": site, "repo": None}
 
 
+_SAFE_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,120}$")
+
+
 def get_config() -> dict[str, Any]:
     """Read and normalize ~/.claude/slipway.json."""
     raw = raw_config()
     branches = _as_dict(raw.get("branches"))
     raw_targets = branches.get("targets")
     targets = (
-        [b for b in raw_targets if isinstance(b, str) and b]
+        [
+            b
+            for b in raw_targets
+            if isinstance(b, str) and _SAFE_BRANCH_RE.fullmatch(b) and ".." not in b
+        ]
         if isinstance(raw_targets, list)
         else []
     )

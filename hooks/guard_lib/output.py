@@ -7,7 +7,7 @@ import os
 import sys
 from typing import Any, NoReturn
 
-from .config import GUARD_LOG, WT_ROOT
+from .config import GUARD_LOG, WT_ROOT, WT_ROOT_REAL
 
 CTX: dict[str, Any] = {}  # the current call (tool, cwd, short input), set in runner.run_main()
 CURSOR = False  # the call came from Cursor (its payload has cursor_version); set in runner.run_main()
@@ -57,8 +57,19 @@ def allow() -> NoReturn:
     sys.exit(0)
 
 
+def _fold_path(p: str) -> str:
+    return p.lower() if sys.platform == "darwin" else p
+
+
 def in_slipway(path: str) -> bool:
-    return bool(path) and os.path.abspath(path).startswith(WT_ROOT + os.sep)
+    if not path:
+        return False
+    roots = (_fold_path(WT_ROOT) + os.sep, _fold_path(WT_ROOT_REAL) + os.sep)
+    for cand in (os.path.abspath(path), os.path.realpath(path)):
+        fc = _fold_path(cand)
+        if any(fc.startswith(r) for r in roots):
+            return True
+    return False
 
 
 def escalate(slipway: bool, reason: str) -> NoReturn:

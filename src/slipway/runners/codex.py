@@ -74,6 +74,7 @@ async def run_codex(
     bin_path: str = "codex",
     timeout_seconds: float | None = None,
     seatbelt_profile: str | Path | None = None,
+    allow_unsandboxed: bool = False,
 ) -> AsyncIterator[dict[str, Any]]:
     """Run OpenAI Codex CLI headlessly and yield unified Conductor messages."""
     cfg = raw_config()
@@ -85,6 +86,15 @@ async def run_codex(
     )
 
     argv = [bin_path, "exec", "--json", "--model", model, prompt]
+    if seatbelt_profile is None and not allow_unsandboxed:
+        yield {
+            "type": "result",
+            "subtype": "error",
+            "is_error": True,
+            "result": "sandbox unavailable (fail-closed): run_codex requires seatbelt_profile",
+            "total_cost_usd": None,
+        }
+        return
     if seatbelt_profile is not None:
         try:
             argv = wrap_command(argv, seatbelt_profile)

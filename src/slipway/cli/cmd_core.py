@@ -36,16 +36,23 @@ def fail(msg: str, code: int = 1) -> None:
     raise typer.Exit(code)
 
 
+def _validate_jq_extra_args(args: list[str]) -> list[str]:
+    """Allow ONLY `--arg <name> <val>` and `--argjson <name> <json>`."""
+    out: list[str] = []
+    i = 0
+    while i < len(args):
+        if args[i] not in ("--arg", "--argjson") or i + 2 >= len(args):
+            raise SlipwayError(f"disallowed jq flag: {args[i]}", code=400)
+        out.extend(args[i : i + 3])
+        i += 3
+    return out
+
+
 def _run_jq(data: dict[str, Any], expr: str, extra_args: list[str] | None = None, *, raw: bool = False) -> str:
     jq_bin = shutil.which("jq")
     if not jq_bin:
         raise SlipwayError("jq is required for jq filter/update expressions", code=500)
-    cmd = [jq_bin]
-    if raw:
-        cmd.append("-r")
-    if extra_args:
-        cmd.extend(extra_args)
-    cmd.append(expr)
+    cmd = [jq_bin, *(["-r"] if raw else []), *(_validate_jq_extra_args(extra_args) if extra_args else []), "--", expr]
     res = subprocess.run(
         cmd,
         input=json.dumps(data),

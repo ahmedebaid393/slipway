@@ -13,10 +13,10 @@ from slipway.docs_comments import (
     _read_comments,
     _read_json,
     _with_replies,
-    _write_json,
 )
 from slipway.docs_images import _dir_of, _sha256_hex, http_error
 from slipway.keys import is_valid_key
+from slipway.state_atomic import update_json
 
 GATES: dict[str, dict[str, str]] = {
     "ticket": {"label": "Gate 1", "name": "intent"},
@@ -146,14 +146,17 @@ def decide(
         "note": (str(note or "")[:2000]) or None,
     }
 
-    approvals = read_approvals(key)
-    gates_map = dict(approvals.get("gates") or {})
-    gates_map[gate] = entry
-    history = list(approvals.get("history") or [])
-    history.append(entry)
-    approvals["gates"] = gates_map
-    approvals["history"] = history[-200:]
-    _write_json(_approvals_file(key), approvals)
+    def _save_approval(cur: Any) -> dict[str, Any]:
+        base = dict(cur) if isinstance(cur, dict) else {"gates": {}, "history": []}
+        gates_map = dict(base.get("gates") or {})
+        gates_map[gate] = entry
+        history = list(base.get("history") or [])
+        history.append(entry)
+        base["gates"] = gates_map
+        base["history"] = history[-200:]
+        return base
+
+    update_json(_approvals_file(key), _save_approval)
 
     what = {
         "approve": "approved",
@@ -199,11 +202,24 @@ def gate_check(key: str, gate: str) -> dict[str, Any]:
 
     kind = decision.get("decision")
     if kind == "approve":
+        from slipway.docs import DOC_RE, doc_list
+
         hashes = decision.get("hashes") or {}
+        if not isinstance(hashes, dict) or not hashes:
+            return {"status": "stale", "reason": "approval has no document hashes"}
+        current_docs = {item["doc"] for item in doc_list(key) if item["gate"] == gate}
+        if set(hashes.keys()) != current_docs:
+            return {"status": "stale", "reason": "gate documents changed after approval"}
+        d_real = d.resolve()
         for doc_name, expected in hashes.items():
+            if not isinstance(doc_name, str) or not DOC_RE.fullmatch(doc_name):
+                return {"status": "stale", "reason": f"invalid document name: {doc_name}"}
             doc_path = d / f"{doc_name}.md"
             try:
-                actual = _sha256_hex(doc_path.read_bytes())
+                if doc_path.is_symlink() or not doc_path.resolve().is_relative_to(d_real):
+                    actual = ""
+                else:
+                    actual = _sha256_hex(doc_path.read_bytes())
             except OSError:
                 actual = ""
             if actual != expected:

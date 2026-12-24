@@ -195,11 +195,15 @@ async def run_pass(
             _save(key, {"at": cur_now, "error": str(exc)})
             continue
 
-        closed = next((e for e in events if e.get("type") == "main_closed"), None)
-        if closed is not None:
+        closed_events = [e for e in events if e.get("type") == "main_closed"]
+        closed_repos = {str(e.get("repo") or "") for e in closed_events}
+        ticket_repos = [str(r) for r in (t.get("repos") or []) if r]
+        if closed_events and (not ticket_repos or closed_repos >= set(ticket_repos)):
             _save(key, {"at": cur_now, "error": None})
-            deps["main_closed"](key, closed.get("state"))
+            all_merged = all(e.get("state") == "MERGED" for e in closed_events)
+            deps["main_closed"](key, "MERGED" if all_merged else closed_events[0].get("state"))
             continue
+        events = [e for e in events if e.get("type") != "main_closed"]
 
         if not events:
             prev = _load(key)

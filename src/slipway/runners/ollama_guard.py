@@ -13,17 +13,24 @@ from pathlib import Path
 from typing import Any
 
 from slipway.config import home_dir, repo_root, slipway_dir
-from slipway.sandbox_exec import APPROVED_ENV_TEMPLATES
+from slipway.sandbox_exec import APPROVED_ENV_TEMPLATES, HUMAN_ONLY_TICKET_FILES
 from slipway.state import utc_now
 
 CanUseToolFn = Callable[[str, dict[str, Any], dict[str, Any]], Awaitable[dict[str, Any]]]
 
 
-def is_secret_path(path: str | Path) -> bool:
-    """True for secret-bearing paths (.env*, .envrc, .npmrc, .ui-token, ~/.ssh, ~/.aws).
+def _fold(path: Path) -> str:
+    s = str(path)
+    return s.lower() if sys.platform == "darwin" else s
 
-    Resolves symlinks via ``resolve()`` and exempts only explicitly approved templates.
-    """
+
+def _is_within(child: Path, parent: Path) -> bool:
+    c, p = _fold(child), _fold(parent).rstrip(os.sep)
+    return c == p or c.startswith(p + os.sep)
+
+
+def is_secret_path(path: str | Path) -> bool:
+    """True for secret-bearing paths (.env*, .envrc, .npmrc, .ui-token, ~/.ssh, ~/.aws, Keychains)."""
     p = Path(path)
     candidates = [p]
     try:
@@ -35,19 +42,46 @@ def is_secret_path(path: str | Path) -> bool:
 
     home = home_dir().resolve(strict=False)
     ui_token = (slipway_dir() / ".ui-token").resolve(strict=False)
-    secret_dirs = (home / ".ssh", home / ".aws")
+    secret_dirs = (home / ".ssh", home / ".aws", home / ".config" / "gh", home / "Library" / "Keychains")
+    secret_names = {".ui-token", ".npmrc", ".envrc", ".netrc", ".git-credentials"}
     for cand in candidates:
         name = cand.name.lower()
-        if cand == ui_token or name == ".ui-token" or name == ".npmrc" or name == ".envrc":
+        if _fold(cand) == _fold(ui_token) or name in secret_names:
             return True
         if (name == ".env" or name.startswith(".env.")) and (
             name not in APPROVED_ENV_TEMPLATES or cand.is_symlink()
         ):
             return True
         for sdir in secret_dirs:
-            if cand == sdir or sdir in cand.parents:
+            if _is_within(cand, sdir):
                 return True
     return False
+
+
+def is_confined_path(path: str | Path, cwd: Path, key: str, *, write: bool) -> bool:
+    """Confine Ollama Python file tools strictly to worktree `cwd` or ticket dir."""
+    try:
+        resolved = Path(path).resolve(strict=False)
+        wt_real = cwd.resolve(strict=False)
+        tdir_real = (slipway_dir() / key).resolve(strict=False)
+    except OSError:
+        return False
+
+    in_wt = _is_within(resolved, wt_real)
+    in_tdir = _is_within(resolved, tdir_real)
+    if not (in_wt or in_tdir):
+        return False
+    if not write:
+        return True
+
+    if in_wt:
+        rel_parts = [part.lower() for part in resolved.relative_to(wt_real).parts]
+        return not (rel_parts and rel_parts[0] in (".git", ".github", ".cursor"))
+
+    # Ticket dir writes: block human-only files & transcripts
+    rel_parts = [part.lower() for part in resolved.relative_to(tdir_real).parts]
+    human_only_low = {h.lower() for h in HUMAN_ONLY_TICKET_FILES}
+    return not (rel_parts and rel_parts[0] in human_only_low)
 
 
 @dataclass
@@ -59,6 +93,7 @@ class OllamaDeps:
     can_use_tool: CanUseToolFn | None = None
     env: dict[str, str] = field(default_factory=dict)
     max_file_bytes: int = 200_000
+    read_only: bool = False
 
 
 def _append_ndjson(path: Path, record: dict[str, Any]) -> None:
@@ -85,7 +120,7 @@ def _check_guard(tool_name: str, tool_input: dict[str, Any], deps: OllamaDeps) -
     """
     guard_script = repo_root() / "hooks" / "slipway-guard.py"
     if not guard_script.is_file():
-        return "allow", ""
+        return "deny", "slipway-guard.py missing (fail-closed)"
 
     payload = {
         "session_id": deps.session_id,

@@ -36,10 +36,10 @@ def _acquire_dir_lock(lock_dir: Path, *, retries: int = DEFAULT_LOCK_RETRIES) ->
                     os.rmdir(lock_dir)
                     continue
             except OSError:
-                continue
-            if attempt >= retries:
-                raise SlipwayError(f"lock timeout on {lock_dir.parent}", code=500)
-            time.sleep(LOCK_POLL_SECONDS)
+                pass
+            if attempt < retries:
+                time.sleep(LOCK_POLL_SECONDS)
+    raise SlipwayError(f"lock timeout on {lock_dir.parent}", code=500)
 
 
 def _release_dir_lock(lock_dir: Path) -> None:

@@ -35,7 +35,7 @@ def register(app: FastAPI, ctx: ServerContext) -> None:
                 "canWrite": writable,
                 "login": login,
                 "macNotify": ctx.mac_notify_enabled,
-                "runtime": _runtime_info(),
+                "runtime": await asyncio.to_thread(_runtime_info),
                 "restartPending": ctx.state_flags["restart_pending"],
                 "project": project(),
                 "tracker": cfg["tracker"],
@@ -145,11 +145,16 @@ def register(app: FastAPI, ctx: ServerContext) -> None:
 
     @app.get("/api/diff")
     async def api_diff(
+        request: Request,
         key: str = "",
         repo: str = "",
         mode: str = "branch",
         explain: str = "0",
     ) -> JSONResponse:
+        if not ctx.can_write_request(request):
+            return JSONResponse(
+                {"error": "Open the launch link to inspect diffs."}, status_code=401
+            )
         diff_data = await asyncio.to_thread(get_ticket_diff, key, repo, mode)
         if explain.lower() in ("1", "true", "yes"):
             assessment = await assess_diff_risk(diff_data)

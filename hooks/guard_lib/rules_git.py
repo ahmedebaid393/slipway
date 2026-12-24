@@ -25,8 +25,7 @@ def git_branch(directory: str) -> str:
 
 
 def git_strip(args: list[str], workdir: str) -> tuple[str, list[str]]:
-    """Drop git's global options (-C <dir>, -c k=v, --git-dir, --work-tree, --no-pager, ...) so args[1] is the subcommand.
-    -C and --work-tree also move the working directory the rules look at."""
+    """Drop git's global options (-C <dir>, -C<dir>, -c k=v, -ck=v, --git-dir, --work-tree, --no-pager, ...)."""
     i = 1
     while i < len(args):
         a = args[i]
@@ -34,6 +33,11 @@ def git_strip(args: list[str], workdir: str) -> tuple[str, list[str]]:
             if a in ("-C", "--work-tree"):
                 workdir = os.path.join(workdir, os.path.expanduser(args[i + 1]))
             i += 2
+        elif a.startswith("-C") and len(a) > 2:
+            workdir = os.path.join(workdir, os.path.expanduser(a[2:]))
+            i += 1
+        elif a.startswith("-c") and len(a) > 2 and "=" in a:
+            i += 1
         elif "=" in a and a.split("=", 1)[0] in GIT_VALUE_OPTS:
             if a.startswith("--work-tree="):
                 workdir = os.path.join(workdir, os.path.expanduser(a.split("=", 1)[1]))
@@ -46,8 +50,16 @@ def git_strip(args: list[str], workdir: str) -> tuple[str, list[str]]:
 
 
 def check_git(args: list[str], workdir: str, slipway: bool) -> None:
-    workdir, args = git_strip(args, workdir)
+    raw_joined = " ".join(args)
+    workdir, stripped = git_strip(args, workdir)
     slipway = slipway or in_slipway(workdir)
+    if slipway and re.search(
+        r"(?:^|\s)(?:-c\s*core\.hooksPath=|-c\s*alias\.|--upload-pack(?:=|\s)|--receive-pack(?:=|\s))",
+        raw_joined,
+        re.IGNORECASE,
+    ):
+        decide("deny", "overriding git hooksPath, aliases, or upload/receive-pack is not allowed in /slipway worktrees")
+    args = stripped
     if len(args) < 2:
         return
     sub, rest = args[1], args[2:]
@@ -89,9 +101,9 @@ def check_gh(args: list[str]) -> None:
             decide("deny", "agents never resolve threads or merge")
         if re.search(r"addPullRequestReview|submitPullRequestReview", joined) and "APPROVE" in joined:
             decide("deny", "agents never approve PRs")
-        if re.search(r"/merge\b", joined) and re.search(r"-X\s*PUT|--method\s+PUT", joined):
+        if re.search(r"/merge\b", joined) and re.search(r"-X\s*PUT|--method[=\s]+PUT", joined):
             decide("deny", "agents never merge PRs")
-        if re.search(r"-X\s*DELETE|--method\s+DELETE", joined):
+        if re.search(r"-X\s*DELETE|--method[=\s]+DELETE", joined):
             decide("ask", "gh api DELETE")
     if args[1:3] in (["repo", "delete"], ["release", "delete"]):
         decide("deny", "destructive gh command")

@@ -441,6 +441,10 @@ def test_get_diff_branch_uncommitted_and_explain(
 
     app = make_test_app(tmp_path, port=PORT)
     with make_client(app, port=PORT) as client:
+        # Unauthenticated GET /api/diff is rejected (401) to prevent cross-site CSRF / paid LLM calls
+        assert client.get("/api/diff?key=PROJ-4&repo=api&mode=branch&explain=1").status_code == 401
+        authenticate_client(client, app.state.token)
+
         r_branch = client.get("/api/diff?key=PROJ-4&repo=api&mode=branch")
         assert r_branch.status_code == 200
         b_data = r_branch.json()
@@ -463,6 +467,8 @@ def test_get_diff_rejects_bad_key_and_unknown_repo(tmp_path: Path, write_config:
     write_config()
     app = make_test_app(tmp_path, port=PORT)
     with make_client(app, port=PORT) as client:
+        assert client.get("/api/diff?key=bad&repo=api").status_code == 401
+        authenticate_client(client, app.state.token)
         assert client.get("/api/diff?key=bad&repo=api").status_code == 400
         assert client.get("/api/diff?key=PROJ-1&repo=unknown").status_code == 404
 

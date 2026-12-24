@@ -22,6 +22,7 @@ from slipway import SlipwayError
 from slipway.config import slipway_dir
 from slipway.keys import is_valid_key
 from slipway.state import utc_now
+from slipway.state_atomic import _acquire_dir_lock, _release_dir_lock
 
 STALE_MS = 30 * 60 * 1000
 _CALLER_RE = re.compile(
@@ -122,8 +123,11 @@ def descends_from(ancestor_pid: int) -> bool:
 def is_mine(lock_data: dict[str, Any] | None, owner: str) -> bool:
     if not lock_data:
         return False
-    if lock_data.get("owner") == owner:
+    lock_owner = str(lock_data.get("owner") or "")
+    if lock_owner == owner:
         return True
+    if lock_owner.startswith("ui:"):
+        return False
     pid = lock_data.get("pid")
     return isinstance(pid, int) and pid > 1 and descends_from(pid)
 
@@ -167,47 +171,51 @@ def acquire(
     effective_pid = pid if pid is not None else pid_for_owner(effective_owner)
     effective_what = what or f"/slipway {key}"
     lf = lock_file(key)
-
-    cur = read(key)
-    reentrant = cur is not None and (cur.get("owner") == effective_owner or is_mine(cur, effective_owner))
-    if cur is not None and not reentrant:
-        if not cur.get("stale"):
-            who = (
-                "a terminal session"
-                if str(cur.get("owner", "")).startswith("term:")
-                else "another Slipway run"
-            )
-            raise SlipwayError(
-                f"{key} is held by {who} since {cur.get('startedAt')} ({cur.get('what')}). "
-                "Finish it there, or press Take over.",
-                code=409,
-            )
-        lf.unlink(missing_ok=True)
-
-    now = utc_now()
-    payload = {
-        "owner": effective_owner,
-        "pid": effective_pid,
-        "startedAt": cur.get("startedAt", now) if reentrant and cur else now,
-        "heartbeat": now,
-        "what": effective_what,
-    }
     lf.parent.mkdir(parents=True, exist_ok=True)
-
-    if reentrant:
-        tmp = lf.parent / f".lock.{os.getpid()}.{time.time_ns()}.tmp"
-        tmp.write_text(json.dumps(payload) + "\n", encoding="utf-8")
-        os.replace(tmp, lf)
-        return payload
-
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    mutex = lf.parent / ".run-lock.mutex"
+    _acquire_dir_lock(mutex)
     try:
-        fd = os.open(lf, flags, 0o644)
-    except FileExistsError:
-        raise SlipwayError(f"{key} was just taken by someone else", code=409)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(json.dumps(payload) + "\n")
-    return payload
+        cur = read(key)
+        reentrant = cur is not None and (cur.get("owner") == effective_owner or is_mine(cur, effective_owner))
+        if cur is not None and not reentrant:
+            if not cur.get("stale"):
+                who = (
+                    "a terminal session"
+                    if str(cur.get("owner", "")).startswith("term:")
+                    else "another Slipway run"
+                )
+                raise SlipwayError(
+                    f"{key} is held by {who} since {cur.get('startedAt')} ({cur.get('what')}). "
+                    "Finish it there, or press Take over.",
+                    code=409,
+                )
+            lf.unlink(missing_ok=True)
+
+        now = utc_now()
+        payload = {
+            "owner": effective_owner,
+            "pid": effective_pid,
+            "startedAt": cur.get("startedAt", now) if reentrant and cur else now,
+            "heartbeat": now,
+            "what": effective_what,
+        }
+
+        if reentrant:
+            tmp = lf.parent / f".lock.{os.getpid()}.{time.time_ns()}.tmp"
+            tmp.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+            os.replace(tmp, lf)
+            return payload
+
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        try:
+            fd = os.open(lf, flags, 0o644)
+        except FileExistsError:
+            raise SlipwayError(f"{key} was just taken by someone else", code=409)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(payload) + "\n")
+        return payload
+    finally:
+        _release_dir_lock(mutex)
 
 
 def heartbeat(key: str, owner: str | None = None) -> bool:
