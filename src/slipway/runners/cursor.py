@@ -1,8 +1,9 @@
 """Async Cursor CLI subprocess adapter (`agent -p --output-format stream-json`).
 
-Translates `skills/*/SKILL.md` `allowed-tools` into `~/.slipway/coordinator/.cursor/cli.json`,
-stamps NDJSON transcripts into `~/.slipway/<KEY>/transcripts/cursor-<session>.ndjson`,
-emits `ask` / `blocked` cards, and supports `--resume`.
+Enforces provider sandboxing (`--sandbox enabled`) with a rendered coordinator
+`.cursor/sandbox.json` and verifies the global Cursor `slipway-guard.py` hook is
+installed and active before launch (fail-closed). Runs the CLI in a dedicated
+process group so cancellation or timeout terminates the entire process tree.
 """
 
 from __future__ import annotations
@@ -18,23 +19,62 @@ from pathlib import Path
 from typing import Any
 
 from slipway.config import get_config, raw_config, slipway_dir
+from slipway.config_sandbox import write_coordinator_cursor_sandbox
 from slipway.runners.cursor_perms import (
     _read_json,
     allow_always,
     always_allowed,
     always_file,
+    has_active_cursor_guard_hook,
     refused,
     skill_permissions,
     translate,
     workspace,
     write_permissions,
 )
+from slipway.runners.proc_group import async_terminate_process_group, is_pgroup_alive
 
 _SESSION_SAFE_RE = re.compile(r"[^\w-]")
 
 
 def _utc_iso() -> str:
     return datetime.datetime.now(datetime.UTC).isoformat().replace("+00:00", "Z")
+
+
+async def _readline_with_deadline(
+    stream: asyncio.StreamReader,
+    deadline: float,
+    cancel_event: asyncio.Event | None,
+) -> tuple[bytes | None, str]:
+    """Read one line bounded by ``deadline`` and ``cancel_event``.
+
+    Returns ``(data, "ok" | "timeout" | "cancelled")``.
+    """
+    remaining = deadline - asyncio.get_running_loop().time()
+    if remaining <= 0:
+        return None, "timeout"
+    read_task = asyncio.create_task(stream.readline())
+    wait_tasks: set[asyncio.Task[Any]] = {read_task}
+    cancel_task = asyncio.create_task(cancel_event.wait()) if cancel_event is not None else None
+    if cancel_task is not None:
+        wait_tasks.add(cancel_task)
+    try:
+        done, pending = await asyncio.wait(
+            wait_tasks, timeout=remaining, return_when=asyncio.FIRST_COMPLETED
+        )
+        for p in pending:
+            p.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        if cancel_task is not None and cancel_task in done:
+            return None, "cancelled"
+        if read_task not in done:
+            return None, "timeout"
+        return read_task.result(), "ok"
+    except asyncio.CancelledError:
+        for t in wait_tasks:
+            t.cancel()
+        raise
 
 
 async def run_cursor(
@@ -49,20 +89,44 @@ async def run_cursor(
     auto_approve: bool = False,
     bin_path: str = "agent",
     timeout_seconds: float | None = None,
+    require_guard_hook: bool = True,
 ) -> AsyncIterator[dict[str, Any]]:
-    """Run `agent -p` in `~/.slipway/coordinator`, streaming translated SDK-shaped events.
+    """Run sandboxed `agent -p` in `~/.slipway/coordinator`, streaming translated SDK-shaped events."""
+    if require_guard_hook and not has_active_cursor_guard_hook():
+        yield {
+            "type": "result",
+            "subtype": "error",
+            "is_error": True,
+            "result": (
+                "cursor sandbox/guard unavailable (fail-closed): global ~/.cursor/hooks.json "
+                "must have an active slipway-guard.py preToolUse hook with failClosed enabled"
+            ),
+            "total_cost_usd": None,
+        }
+        return
 
-    Stamps every raw NDJSON event with `timestamp` into `~/.slipway/<KEY>/transcripts/cursor-<session>.ndjson`.
-    Stops the subprocess immediately upon emitting `ask` or `blocked` so the conductor can resume later.
-    """
     ws = workspace()
     ws.mkdir(parents=True, exist_ok=True)
-    write_permissions(once)
+    try:
+        sandbox_file = write_coordinator_cursor_sandbox(key, ws)
+        if not sandbox_file.is_file():
+            raise OSError(f"missing rendered sandbox policy: {sandbox_file}")
+        write_permissions(once, ticket_key=key)
+    except Exception as exc:  # noqa: BLE001
+        yield {
+            "type": "result",
+            "subtype": "error",
+            "is_error": True,
+            "result": f"cursor sandbox unavailable (fail-closed): {exc}",
+            "total_cost_usd": None,
+        }
+        return
 
     raw_cfg = raw_config()
     sc = get_config()
+    # Grant only this ticket's directory, configured repos, and worktrees root (never ~/.slipway root).
     dirs = [
-        str(slipway_dir()),
+        str(slipway_dir() / key),
         *(str(r["path"]) for r in sc.get("repos", []) if r.get("path")),
         str(sc.get("worktrees") or ""),
     ]
@@ -81,7 +145,7 @@ async def run_cursor(
     ]
     if auto_approve:
         argv.append("--force")
-    argv.extend(["--sandbox", "disabled", "--workspace", str(ws)])
+    argv.extend(["--sandbox", "enabled", "--workspace", str(ws)])
     for d in existing_dirs:
         argv.extend(["--add-dir", d])
     if resume:
@@ -98,13 +162,10 @@ async def run_cursor(
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
     )
+    pgid = proc.pid
 
-    def _terminate() -> None:
-        with contextlib.suppress(ProcessLookupError, OSError):
-            proc.terminate()
-
-    timed_out = False
     stderr_chunks: list[str] = []
 
     async def _drain_stderr() -> None:
@@ -119,31 +180,25 @@ async def run_cursor(
             if len(joined) > 4000:
                 stderr_chunks[:] = [joined[-4000:]]
 
-    async def _watch_cancel() -> None:
-        if cancel_event is None:
-            return
-        await cancel_event.wait()
-        _terminate()
-
-    async def _watch_timeout() -> None:
-        nonlocal timed_out
-        await asyncio.sleep(limit_s)
-        timed_out = True
-        _terminate()
-
     stderr_task = asyncio.create_task(_drain_stderr())
-    cancel_task = asyncio.create_task(_watch_cancel()) if cancel_event is not None else None
-    timeout_task = asyncio.create_task(_watch_timeout())
-
     tdir = slipway_dir() / key / "transcripts"
     tdir.mkdir(parents=True, exist_ok=True)
     tfile: Path | None = None
     done = False
+    timed_out = False
+    cancelled = False
+    deadline = asyncio.get_running_loop().time() + limit_s
 
     try:
         assert proc.stdout is not None
         while True:
-            raw_line = await proc.stdout.readline()
+            raw_line, status = await _readline_with_deadline(proc.stdout, deadline, cancel_event)
+            if status == "timeout":
+                timed_out = True
+                break
+            if status == "cancelled":
+                cancelled = True
+                break
             if not raw_line:
                 break
             line = raw_line.decode("utf-8", errors="replace").strip()
@@ -173,22 +228,18 @@ async def run_cursor(
                 done = True
             elif out["type"] in ("ask", "blocked"):
                 done = True
-                _terminate()
                 break
     finally:
-        timeout_task.cancel()
-        if cancel_task is not None:
-            cancel_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await timeout_task
-        if cancel_task is not None:
-            with contextlib.suppress(asyncio.CancelledError):
-                await cancel_task
+        if timed_out or cancelled or done or is_pgroup_alive(pgid) or proc.returncode is None:
+            await async_terminate_process_group(proc, pgid=pgid)
+        else:
+            with contextlib.suppress(TimeoutError, OSError):
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+        stderr_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, OSError):
+            await stderr_task
 
-    code = await proc.wait()
-    await stderr_task
-
-    if cancel_event is not None and cancel_event.is_set():
+    if cancelled or (cancel_event is not None and cancel_event.is_set()):
         raise RuntimeError("aborted")
 
     if not done:
@@ -199,7 +250,7 @@ async def run_cursor(
                 "press Continue to go on"
             )
         else:
-            reason = stderr_text or f"agent exited with code {code}"
+            reason = stderr_text or f"agent exited with code {proc.returncode}"
         yield {
             "type": "result",
             "subtype": "error",
@@ -215,6 +266,7 @@ __all__ = [
     "allow_always",
     "always_allowed",
     "always_file",
+    "has_active_cursor_guard_hook",
     "refused",
     "run_cursor",
     "skill_permissions",

@@ -12,7 +12,7 @@ from typing import Any
 
 from slipway import SlipwayError
 from slipway import lock as ticket_lock
-from slipway.config import get_config, resolve_model
+from slipway.config import get_config, resolve_model, write_sandbox_settings
 from slipway.keys import is_valid_key, key_src
 from slipway.runners import codex as codex_runner
 from slipway.runners import cursor as cursor_runner
@@ -44,6 +44,17 @@ except ImportError:  # pragma: no cover - optional runtime fallback
     PermissionResultAllow = None  # type: ignore[assignment,misc]
     PermissionResultDeny = None  # type: ignore[assignment,misc]
     _sdk_query = None
+
+
+async def _run_with_temp_settings(
+    settings_path: Any,
+    stream: AsyncIterator[Any],
+) -> AsyncIterator[Any]:
+    try:
+        async for msg in stream:
+            yield msg
+    finally:
+        settings_path.unlink(missing_ok=True)
 
 
 def open_provider_stream(
@@ -95,24 +106,41 @@ def open_provider_stream(
             read_only=not in_worktree,
         )
     always_tools = _claude_always()
+    try:
+        sandbox_settings_path = write_sandbox_settings(key)
+    except Exception as exc:  # noqa: BLE001
+        err_msg = str(exc)
+
+        async def _fail() -> AsyncIterator[dict[str, Any]]:
+            yield {
+                "type": "result",
+                "subtype": "error",
+                "is_error": True,
+                "result": f"claude sandbox settings unavailable (fail-closed): {err_msg}",
+                "total_cost_usd": None,
+            }
+        return _fail()
     if starter is not None:
         opts_dict: dict[str, Any] = {
             "cwd": cwd_str, "additional_directories": [str(_dir_of(key))],
-            "setting_sources": ["user"], "can_use_tool": can_use_tool,
+            "setting_sources": ["user"], "settings": str(sandbox_settings_path),
+            "can_use_tool": can_use_tool,
             "env": env, "max_turns": int(caps["turns"]), "max_budget_usd": float(caps["budget"]),
             "cancel_event": run.cancel_event,
         }
         if always_tools:
             opts_dict["allowed_tools"] = always_tools
-        return starter(prompt=prompt, options=opts_dict)
+        return _run_with_temp_settings(sandbox_settings_path, starter(prompt=prompt, options=opts_dict))
     if _sdk_query is None or ClaudeAgentOptions is None:
+        sandbox_settings_path.unlink(missing_ok=True)
         raise RuntimeError("claude-agent-sdk is not installed")
     sdk_opts = ClaudeAgentOptions(
         cwd=cwd_str, add_dirs=[str(_dir_of(key))], setting_sources=["user"],
+        settings=str(sandbox_settings_path),
         can_use_tool=can_use_tool, env=env, max_turns=int(caps["turns"]),
         max_budget_usd=float(caps["budget"]), allowed_tools=always_tools if always_tools else [],
     )
-    return _sdk_query(prompt=prompt, options=sdk_opts)
+    return _run_with_temp_settings(sandbox_settings_path, _sdk_query(prompt=prompt, options=sdk_opts))
 
 
 def stop_ticket(

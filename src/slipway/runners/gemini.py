@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from slipway.config import raw_config, slipway_dir
+from slipway.runners.proc_group import async_terminate_process_group, is_pgroup_alive
 from slipway.sandbox_exec import SandboxUnavailableError, wrap_command
 from slipway.state import utc_now
 
@@ -109,6 +110,7 @@ async def run_gemini(
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
         )
     except OSError as exc:
         yield {
@@ -120,6 +122,7 @@ async def run_gemini(
         }
         return
 
+    pgid = proc.pid
     stderr_chunks: list[str] = []
 
     async def _drain_stderr() -> None:
@@ -134,27 +137,9 @@ async def run_gemini(
                 stderr_chunks[:] = [joined[-4000:]]
 
     stderr_task = asyncio.create_task(_drain_stderr())
-
-    def _terminate() -> None:
-        with contextlib.suppress(ProcessLookupError, OSError):
-            proc.terminate()
-
     timed_out = False
-
-    async def _watch_abort() -> None:
-        if abort_event is None:
-            return
-        await abort_event.wait()
-        _terminate()
-
-    async def _watch_timeout() -> None:
-        nonlocal timed_out
-        await asyncio.sleep(limit_s)
-        timed_out = True
-        _terminate()
-
-    abort_task = asyncio.create_task(_watch_abort())
-    timeout_task = asyncio.create_task(_watch_timeout())
+    cancelled = False
+    deadline = asyncio.get_running_loop().time() + limit_s
 
     tdir = slipway_dir() / key / "transcripts"
     tdir.mkdir(parents=True, exist_ok=True)
@@ -164,10 +149,18 @@ async def run_gemini(
     done = False
     last_text = ""
 
+    from slipway.runners.cursor import _readline_with_deadline
+
     try:
         assert proc.stdout is not None
         while True:
-            raw_line = await proc.stdout.readline()
+            raw_line, status = await _readline_with_deadline(proc.stdout, deadline, abort_event)
+            if status == "timeout":
+                timed_out = True
+                break
+            if status == "cancelled":
+                cancelled = True
+                break
             if not raw_line:
                 break
             line = raw_line.decode("utf-8", errors="replace").strip()
@@ -210,18 +203,17 @@ async def run_gemini(
                 yield translated
                 break
     finally:
-        timeout_task.cancel()
-        abort_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await timeout_task
-        with contextlib.suppress(asyncio.CancelledError):
-            await abort_task
+        if timed_out or cancelled or done or is_pgroup_alive(pgid) or proc.returncode is None:
+            await async_terminate_process_group(proc, pgid=pgid)
+        else:
+            with contextlib.suppress(TimeoutError, OSError):
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+        stderr_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, OSError):
+            await stderr_task
 
-    rc = await proc.wait()
-    with contextlib.suppress(asyncio.CancelledError):
-        await stderr_task
-
-    if abort_event is not None and abort_event.is_set():
+    rc = proc.returncode
+    if cancelled or (abort_event is not None and abort_event.is_set()):
         raise asyncio.CancelledError("aborted")
 
     if not emitted_init:

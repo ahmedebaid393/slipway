@@ -77,7 +77,8 @@ def test_write_permissions_combines_skill_always_and_once(
     assert "Shell(npm:test)" in allow
     assert "Shell(docker:ps)" in allow
     assert allow.count("Shell(npm:test)") == 1
-    assert data["permissions"]["deny"] == []
+    assert "Read(**/.env.*)" in data["permissions"]["deny"]
+    assert "Read(~/.ssh/**)" in data["permissions"]["deny"]
 
 
 # ---------- refused() & translate() ----------
@@ -203,6 +204,29 @@ def test_translate_completed_refused_becomes_blocked() -> None:
 # ---------- run_cursor() subprocess streaming ----------
 
 
+@pytest.fixture(autouse=True)
+def _install_cursor_guard_hook(isolated_home: Path) -> None:
+    """Seed an active global Cursor guard hook in isolated HOME (tested negatively in dedicated tests)."""
+    hooks_file = isolated_home / ".cursor" / "hooks.json"
+    hooks_file.parent.mkdir(parents=True, exist_ok=True)
+    hooks_file.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "hooks": {
+                    "preToolUse": [
+                        {
+                            "command": f"/usr/bin/python3 -I {isolated_home}/.claude/hooks/slipway-guard.py",
+                            "failClosed": True,
+                        }
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
 async def test_run_cursor_streams_events_and_stamps_ndjson_transcript(
     isolated_home: Path,
     write_config: Any,
@@ -245,8 +269,11 @@ print(json.dumps({{"type": "result", "subtype": "success", "is_error": False, "r
     argv = json.loads(argv_capture.read_text(encoding="utf-8"))
     assert "--force" in argv
     assert "--model" in argv and "sonnet-4" in argv
-    assert "--sandbox" in argv and "disabled" in argv
+    assert "--sandbox" in argv and "enabled" in argv
+    assert "disabled" not in argv
     assert str(repo_dir) in argv
+    assert str(isolated_home / ".slipway") not in argv
+    assert (cursor.workspace() / ".cursor" / "sandbox.json").is_file()
 
     tr_file = isolated_home / ".slipway" / "PROJ-10" / "transcripts" / "cursor-sess_abc-1.ndjson"
     assert tr_file.is_file()

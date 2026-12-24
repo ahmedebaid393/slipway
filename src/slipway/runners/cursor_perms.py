@@ -100,12 +100,36 @@ def allow_always(entries: Iterable[str]) -> list[str]:
     return merged
 
 
+def has_active_cursor_guard_hook(hooks_path: Path | None = None) -> bool:
+    """Return True iff the global Cursor ``hooks.json`` has an active ``slipway-guard.py`` hook."""
+    target = hooks_path or (home_dir() / ".cursor" / "hooks.json")
+    data = _read_json(target, None)
+    if not isinstance(data, dict):
+        return False
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict):
+        return False
+    entries = hooks.get("preToolUse")
+    if not isinstance(entries, list):
+        return False
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        cmd = str(entry.get("command") or "")
+        if "slipway-guard.py" in cmd and entry.get("failClosed") is not False:
+            return True
+    return False
+
+
 def write_permissions(
     once: Iterable[str] = (),
     *,
     skills_dir: Path | None = None,
+    ticket_key: str | None = None,
 ) -> Path:
-    """Write `~/.slipway/coordinator/.cursor/cli.json` combining skill, always, and one-shot rules."""
+    """Write ``~/.slipway/coordinator/.cursor/cli.json`` combining skill, always, one-shot, and deny rules."""
+    from slipway.config_sandbox import render_sandbox_settings
+
     cursor_dir = workspace() / ".cursor"
     cursor_dir.mkdir(parents=True, exist_ok=True)
     allow = list(
@@ -117,9 +141,11 @@ def write_permissions(
             ]
         )
     )
+    rendered = render_sandbox_settings(key=ticket_key or "_none")
+    perm_deny = list(rendered.get("permissions", {}).get("deny", []))
     cli_json = cursor_dir / "cli.json"
     cli_json.write_text(
-        json.dumps({"permissions": {"allow": allow, "deny": []}}, indent=2) + "\n",
+        json.dumps({"permissions": {"allow": allow, "deny": perm_deny}}, indent=2) + "\n",
         encoding="utf-8",
     )
     return cli_json

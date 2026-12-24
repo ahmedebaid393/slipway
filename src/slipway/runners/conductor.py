@@ -72,7 +72,11 @@ class Conductor:
         self._starter = fn
 
     def set_provider_runner(self, provider: str, fn: Callable[..., AsyncIterator[Any]] | None) -> None:
-        """Register a provider runner override (for tests/adapters; Codex/Gemini still run sandboxed)."""
+        """Register a TRUSTED TEST-ONLY provider adapter (rejected outside temp HOME)."""
+        from slipway.docs import is_test_home
+
+        if fn is not None and not is_test_home():
+            raise SlipwayError("set_provider_runner() is restricted to test environments", code=403)
         if fn is None:
             self._provider_starters.pop(provider, None)
         else:

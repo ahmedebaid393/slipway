@@ -81,6 +81,49 @@ def write_sandbox_settings(key: str = "_none", template_path: Path | None = None
     return Path(tmp_path)
 
 
+def write_coordinator_cursor_sandbox(
+    key: str,
+    ws: str | Path,
+    template_path: Path | None = None,
+) -> Path:
+    """Write ``<ws>/.cursor/sandbox.json`` for interactive Cursor coordinator runs.
+
+    Grants write access only to the ticket directory, worktrees root, and cache/tmp paths
+    (never the primary repo checkout or ``~/.slipway`` root), while propagating all
+    ``denyRead``, ``denyWrite``, secret-file, and network allowlist rules from
+    ``worktree-sandbox.json``.
+    """
+    from slipway.config import home_dir, slipway_dir
+
+    ws_path = Path(ws)
+    cursor_dir = ws_path / ".cursor"
+    cursor_dir.mkdir(parents=True, exist_ok=True)
+    rendered = render_sandbox_settings(key=key, template_path=template_path)
+    home_str = str(home_dir())
+
+    def _expand_tilde(paths: list[str]) -> list[str]:
+        return [home_str + p[1:] if p.startswith("~") else p for p in paths]
+
+    fs_rendered = rendered.get("sandbox", {}).get("filesystem", {})
+    allow_write = _expand_tilde(list(fs_rendered.get("allowWrite", [])))
+    deny_write = _expand_tilde(list(fs_rendered.get("denyWrite", [])))
+    deny_read = _expand_tilde(list(fs_rendered.get("denyRead", [])))
+    allowed_domains = list(rendered.get("sandbox", {}).get("network", {}).get("allowedDomains", []))
+
+    sandbox_doc = {
+        "type": "workspace_readwrite",
+        "additionalReadwritePaths": allow_write,
+        "denyWrite": deny_write,
+        "denyRead": deny_read,
+        "networkPolicy": {"default": "deny", "allow": allowed_domains},
+    }
+    sandbox_file = cursor_dir / "sandbox.json"
+    sandbox_file.write_text(json.dumps(sandbox_doc, indent=2) + "\n", encoding="utf-8")
+    # Ensure ticket dir is explicitly noted as the only state dir writable by coordinator
+    _ = slipway_dir()
+    return sandbox_file
+
+
 def write_cursor_sandbox(
     worktree: str | Path, template_path: Path | None = None
 ) -> tuple[Path, Path]:

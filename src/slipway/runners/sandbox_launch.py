@@ -35,7 +35,14 @@ async def run_proxied_sandboxed_provider(
     read_only: bool = False,
     proxy_cls: type[EgressAllowlistProxy] = EgressAllowlistProxy,
 ) -> AsyncIterator[dict[str, Any]]:
-    """Launch a Codex/Gemini runner inside Seatbelt + EgressAllowlistProxy (fail-closed)."""
+    """Launch a Codex/Gemini runner with a Seatbelt profile and ``EgressAllowlistProxy`` (fail-closed).
+
+    IMPORTANT: This launcher starts the proxy, writes the SBPL profile, and passes
+    ``seatbelt_profile`` + proxy env vars into ``runner_fn``. Only built-in CLI runners
+    (``codex.run_codex``, ``gemini.run_gemini``) are guaranteed to enforce ``wrap_command()``;
+    arbitrary Python callbacks passed via ``Conductor.set_provider_runner()`` are trusted
+    test-only adapters and must not be used in production.
+    """
     allowed = PROVIDER_ALLOWED_HOSTS.get(runtime, ())
     if not allowed:
         yield {
